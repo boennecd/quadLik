@@ -35,11 +35,10 @@ random effect vector. quadLik integrates these quantities together.
 Use `quadLik::log_likelihood()` to convert the integrated results to the
 log scale before summing over independent clusters.
 
-If you estimate both coefficients and a covariance matrix, wrap the
-conditional model in `rescale_problem(S, cluster, layout)`. It adds derivatives for
-the unique covariance entries, including the mixed second derivatives
-with the coefficients when you request a Hessian. For a known covariance,
-omit the layout and use `rescale_problem(S, cluster)`.
+To estimate all coefficients and the covariance matrix, follow
+[Estimate the coefficients and covariance together](#estimate-the-coefficients-and-covariance-together).
+A single conditional likelihood can supply all the coefficient derivatives.
+Use `likelihood_product` only if you implement the factors separately.
 
 For a one-off fixed GHQ calculation in R, `quadLik::hermite_rule()` gives
 you standard normal nodes and weights. You evaluate your function at
@@ -129,39 +128,49 @@ Implement `log_integrand`, `log_integrand_grad` (value and gradient), and
 **integration variables**. Keep the conditional model and its inputs alive
 until integration finishes. Give each worker a separate workspace.
 
-## Combine conditional factors
+## Estimate the coefficients and covariance together
 
-If the conditional model already returns the full likelihood and its
-derivatives, use it directly as `cluster`. For separate factors, each
-must return the raw layout above from `eval()`. No factor should need
-`post_process()` to produce the derivatives.
+The Poisson example in `quadLik.md` fixes the covariance for one cluster.
+To estimate it, use independent clusters with enough design variation to
+distinguish the random effects. Check which combinations of the effects
+enter the predictors. For example, if every row of Z is `(1, 1)`, the data
+can only inform the variance of the sum, even with many clusters.
 
-```cpp
-constexpr auto layout = quadLik::likelihood_outputs::value_gradient_hessian;
-quadLik::integrands::likelihood_product cluster({&first, &second}, layout);
-```
-
-This forms the product and all mixed Hessian blocks at each node.
-The parameters of `first` precede those of `second`. For a shared coefficient,
-keep both copies and map them to the same parameter with the Jacobian below.
-Omitting the layout selects the original gradient-only product.
-
-## Differentiate a full covariance
-
-Supply only the conditional model derivatives. Use `rescale_problem`
-once per cluster to apply the covariance S and add its derivatives.
-This wrapper already takes standard normal nodes. Do not add a Gaussian
-density, a density ratio or a second covariance transformation.
+Keep the Poisson callbacks unchanged. At each optimizer step, construct
+the current positive definite covariance S and update the coefficients.
+For each cluster, pass the derivative layout to `rescale_problem`.
+It adds the covariance gradient, the covariance Hessian and both
+coefficient–covariance blocks. Use the same layout for a product of
+conditional factors. Apply the Gaussian transformation only once.
 
 ```cpp
 using namespace quadLik::gaussian;
-quadLik::simple_mem_stack<double> workspace;
-rescale_problem model(S, cluster,
-  quadLik::likelihood_outputs::value_gradient_hessian);
+constexpr auto layout = quadLik::likelihood_outputs::value_gradient_hessian;
+poisson_cluster cluster(beta, y, X, Z, true);
+rescale_problem model(S, cluster, layout);
 adaptive_problem adapted(model, workspace);
-auto result = quadLik::integrate(hermite{order}, adapted, workspace);
-quadLik::log_likelihood(result.data(), result.size(), model.n_parameters());
+auto result = quadLik::log_likelihood(hermite{order}, adapted, workspace,
+                                      model.n_parameters());
 ```
+
+For separate factors, replace only the `poisson_cluster` declaration with
+the following line. Use the same random effect coordinates for both factors.
+Each must return its own raw derivatives directly in `eval()`, without
+`post_process()`. The product forms the mixed blocks from the two gradients.
+Keep the factors alive through integration.
+
+```cpp
+quadLik::integrands::likelihood_product cluster({&first, &second}, layout);
+```
+
+Create one `quadLik::simple_mem_stack<double> workspace;` per worker
+outside the cluster loop. Sum the log contributions in common parameter
+coordinates. For example, with two distinct coefficients and two random
+effects, the order is `beta1, beta2, S11, S21, S22`. In R, `result[1]`
+is the log likelihood, `result[2:6]` is the gradient and
+`matrix(data = result[7:31], nrow = 5L)` is the Hessian.
+Negate all three for a minimizer. If the optimizer uses other coordinates,
+apply the chain rule described below.
 
 For fixed GHQ, pass `model` directly. For a sparse grid, substitute
 `genz_keister_cached{level}` for `hermite{order}`. If S is known and you
@@ -169,15 +178,18 @@ only need the conditional parameters, use `rescale_problem model(S, cluster)`
 and pass the conditional parameter count to `log_likelihood()`.
 
 For K random effects, `model.n_parameters()` returns d = p + K(K+1)/2.
-The first p parameters are the conditional parameters. Next come
-`S[lower.tri(x = S, diag = TRUE)]` in column order. For K = 2 these are
+The first p parameters are the conditional parameters in factor order.
+Map repeated coefficients to their shared parameter with the Jacobian below.
+Next come `S[lower.tri(x = S, diag = TRUE)]` in column order. For K = 2 these are
 S11, S21 and S22. The S21 derivative already accounts for both symmetric
 entries. The full d by d Hessian includes both mixed blocks.
 
 For gradients alone, return the value and p derivatives from `eval()` and
 select `quadLik::likelihood_outputs::value_gradient`. Use the same layout
-for all factors. The wrapper assumes the conditional likelihood has no
-additional direct dependence on S. If it does, expose that dependence
+for all factors and the covariance wrapper. Omitting the layout on the
+product selects gradient mode. Omitting it on the wrapper fixes S.
+The wrapper assumes that S enters only through the Gaussian distribution.
+If the conditional likelihood also uses S directly, expose that dependence
 as conditional parameters and apply the chain rule.
 
 ## Transform the integrated result
