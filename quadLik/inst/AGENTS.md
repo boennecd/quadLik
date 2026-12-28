@@ -165,7 +165,6 @@ one workspace between concurrent calls can corrupt those buffers.
 
 ## Estimate the coefficients and covariance together
 
-The Poisson example in `quadLik.md` fixes the covariance for one cluster.
 A single conditional model can estimate all covariance entries across
 independent clusters if the data distinguish the random effects.
 
@@ -179,27 +178,30 @@ the three entries. Check the design across all clusters. For example,
 paired observations with rows `(1, 0)` and `(0, 1)` let the two effects
 enter separately.
 
-Keep the Poisson callbacks unchanged. At each optimizer step, construct
-the current positive definite covariance S and update the coefficients.
-For each cluster, pass the derivative layout to `rescale_problem`.
-It adds the covariance gradient, the covariance Hessian and both
-coefficient–covariance blocks. Use the same layout for a product of
-conditional factors. Apply the Gaussian transformation only once.
+If S enters only through the Gaussian distribution, the conditional
+model needs no derivatives with respect to S. At each optimizer step,
+construct the current positive definite covariance S. For each cluster,
+evaluate the conditional model with the current coefficients.
+`rescale_problem` adds the covariance gradient, the covariance Hessian
+and both coefficient–covariance blocks.
+
+Use your conditional model as `cluster` in the following code.
+Its `eval()` must return the value, gradient and full Hessian.
 
 ```cpp
 using namespace quadLik::gaussian;
 constexpr auto layout = quadLik::likelihood_outputs::value_gradient_hessian;
-poisson_cluster cluster(beta, y, X, Z, true);
 rescale_problem model(S, cluster, layout);
 adaptive_problem adapted(model, workspace);
 auto result = quadLik::log_likelihood(hermite{order}, adapted, workspace,
                                       model.n_parameters());
 ```
 
-For separate factors, replace only the `poisson_cluster` declaration with
-the following line. Use the same random effect coordinates for both factors.
+For separate factors, construct `cluster` as follows before you call
+`rescale_problem`. Use the same random effect coordinates for both factors.
 Each must return its own raw derivatives directly in `eval()`, without
 `post_process()`. The product forms the mixed blocks from the two gradients.
+Apply the Gaussian transformation once to the product.
 
 ```cpp
 quadLik::integrands::likelihood_product cluster({&first, &second}, layout);
@@ -218,7 +220,8 @@ For fixed GHQ, pass `model` directly. For a sparse grid, substitute
 only need the conditional parameters, use `rescale_problem model(S, cluster)`
 and pass the conditional parameter count to `log_likelihood()`.
 
-For K random effects, `model.n_parameters()` returns d = p + K(K+1)/2.
+With an explicit layout and K random effects, `model.n_parameters()`
+returns d = p + K(K+1)/2.
 The first p parameters are the conditional parameters in factor order.
 Map repeated coefficients to their shared parameter with the Jacobian below.
 Next come `S[lower.tri(x = S, diag = TRUE)]` in column order. For K = 2 these are

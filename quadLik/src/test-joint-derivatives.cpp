@@ -96,7 +96,6 @@ context("Joint likelihood derivatives") {
     };
     simple_mem_stack<double> mem;
     arma::mat const S{{.8, .2}, {.2, .5}};
-    std::vector<double> theta{.2, -.3, -.1, .2, .8, .2, .5};
     auto make = [&](std::vector<double> const &x) {
       return pair_model(x, S);
     };
@@ -104,12 +103,17 @@ context("Joint likelihood derivatives") {
       adaptive_problem adapted(problem, mem);
       return integrate(hermite{8}, adapted, mem);
     };
-    auto result = check_extended_derivatives(make, integrate_at, full, theta,
-                                             {{0.,0.}, {.5,-.4}}, mem);
-    expect_true(result.passed());
-    theta[5] = -.1;
-    auto changed = make(theta);
-    expect_true(check_adaptive_derivatives(changed, {{.1,.2}, {-.4,.2}}, mem).passed());
+    // Keep the reference S fixed. Perturb T11, T21 (= T12) and T22
+    // along with both factors' coefficients, before and after integration.
+    auto check = [&](arma::mat const &T) {
+      std::vector<double> theta{.2, -.3, -.1, .2, T(0,0), T(1,0), T(1,1)};
+      auto result = check_extended_derivatives(make, integrate_at, full, theta,
+        {{0.,0.}, {.5,-.4}, {.1,.2}, {-.4,.2}}, mem);
+      expect_true(result.passed());
+    };
+    check(S);
+    // Exercise the density ratio with different variances and covariance.
+    check(arma::mat{{.6, -.1}, {-.1, .9}});
   }
 
   test_that("logit times Weibull supplies the joint gradient including variance") {
