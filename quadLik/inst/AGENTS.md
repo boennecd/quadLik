@@ -5,6 +5,28 @@ predictions, survival probabilities and likelihoods. For a Gaussian expectation,
 the rule supplies the standard normal density. For other measures, see the
 custom `integrate_rule` interface in `quadLik/quadrature.h`.
 
+## Extend the integrand first
+
+Can you compute the answer from a few weighted sums over the same nodes?
+For fixed or adaptive quadrature, increase `n_out()` and return one column
+per sum from `eval()`. Reuse calculations within each batch. Call
+`integrate()` once and let quadLik apply the weights. Signed outputs are valid.
+
+For a scalar random effect b, compute the conditional likelihood L once per
+node and return `L, L*b, L*b*b`. Keep adaptation based on L. If the integrals
+are A, B and C with A positive and finite, the marginal likelihood is A,
+the posterior mean is `B/A` and the posterior variance is `C/A - (B/A)^2`.
+Use the raw sums for these ratios. Pass only the likelihood and its
+derivatives to `log_likelihood()`.
+
+In an EM algorithm, look for sufficient statistics first. These two moments
+suffice for any quadratic in b. If a trial function h needs more, keep the
+E-step likelihood, Gaussian distribution and adaptive transformation fixed.
+Integrate `L*h` for each trial and divide by A. Compare that cost with
+retaining node contributions across all subjects. **Batching limits temporary
+storage only.** At tensor order 15 in five dimensions, one double per node
+for 1,000 subjects takes `8 * 15^5 * 1000` bytes (5.66 GiB).
+
 ## Turn a mixed model into a likelihood
 
 The exported R models are examples. If their design matrices or parameter
@@ -65,8 +87,6 @@ For `Rcpp::sourceCpp()`, use C++17 and these lines.
 ## Choose the rule and whether to adapt it
 
 For fixed quadrature, implement `n_vars()`, `n_out()` and `eval()`.
-Use one output per quantity. For example, integrate x and its square together
-to estimate a mean and variance. Signed outputs are valid.
 
 - In low dimensions, try tensor Gauss-Hermite quadrature (GHQ) with
   `quadLik::gaussian::hermite{order}`. It uses `order^dimension` nodes.
