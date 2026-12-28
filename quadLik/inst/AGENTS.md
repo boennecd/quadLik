@@ -143,18 +143,41 @@ Use the full Hessian in column-major order, including both mixed blocks.
 For stability, subtract a fixed log scale per cluster and restore it after
 taking the log. Hold the scale fixed during differentiation.
 
-Implement `log_integrand`, `log_integrand_grad` (value and gradient), and
-`log_integrand_hess` for adaptation. These derivatives are with respect to the
-**integration variables**. Keep the conditional model and its inputs alive
-until integration finishes. Give each worker a separate workspace.
+For adaptive quadrature, implement `log_integrand()`,
+`log_integrand_grad()` (value and gradient) and `log_integrand_hess()`.
+Differentiate the conditional log likelihood with respect to the random
+effects u, or the reduced variables v if you changed coordinates. These
+derivatives help locate the mode and scale the quadrature nodes.
+The derivatives in `eval()` are with respect to the model parameters.
+
+## Keep the model and workspace valid
+
+`likelihood_product` stores pointers to its factors. `rescale_problem` and
+`adaptive_problem` store references to the models they wrap. Keep each
+model, its factors and any data they reference alive until integration
+finishes. For example, a function that creates a local factor and returns
+only the product leaves the product with a dangling pointer.
+
+Create one `quadLik::simple_mem_stack<double> workspace;` per worker
+outside the cluster loop. Reuse it across clusters. Each call changes
+the workspace as it allocates and releases temporary buffers. Sharing
+one workspace between concurrent calls can corrupt those buffers.
 
 ## Estimate the coefficients and covariance together
 
 The Poisson example in `quadLik.md` fixes the covariance for one cluster.
-To estimate it, use independent clusters with enough design variation to
-distinguish the random effects. Check which combinations of the effects
-enter the predictors. For example, if every row of Z is `(1, 1)`, the data
-can only inform the variance of the sum, even with many clusters.
+A single conditional model can estimate all covariance entries across
+independent clusters if the data distinguish the random effects.
+
+For example, suppose every row of Z in every cluster is `(1, 1)`.
+Each predictor then contains the same sum `b = u1 + u2` within a cluster.
+For centered Gaussian effects, b has mean zero and variance
+`S11 + 2*S21 + S22`. Both `(S11, S21, S22) = (1, 0, 1)` and
+`(0.5, 0.25, 1)` give variance 2. They give the same marginal likelihood
+for every possible sample. More clusters with this design cannot separate
+the three entries. Check the design across all clusters. For example,
+paired observations with rows `(1, 0)` and `(0, 1)` let the two effects
+enter separately.
 
 Keep the Poisson callbacks unchanged. At each optimizer step, construct
 the current positive definite covariance S and update the coefficients.
@@ -177,16 +200,14 @@ For separate factors, replace only the `poisson_cluster` declaration with
 the following line. Use the same random effect coordinates for both factors.
 Each must return its own raw derivatives directly in `eval()`, without
 `post_process()`. The product forms the mixed blocks from the two gradients.
-Keep the factors alive through integration.
 
 ```cpp
 quadLik::integrands::likelihood_product cluster({&first, &second}, layout);
 ```
 
-Create one `quadLik::simple_mem_stack<double> workspace;` per worker
-outside the cluster loop. Sum the log contributions in common parameter
-coordinates. For example, with two distinct coefficients and two random
-effects, the order is `beta1, beta2, S11, S21, S22`. In R, `result[1]`
+Sum the log contributions in common parameter coordinates. For example,
+with two distinct coefficients and two random effects, the order is
+`beta1, beta2, S11, S21, S22`. In R, `result[1]`
 is the log likelihood, `result[2:6]` is the gradient and
 `matrix(data = result[7:31], nrow = 5L)` is the Hessian.
 Negate all three for a minimizer. If the optimizer uses other coordinates,
