@@ -7,7 +7,8 @@ namespace quadLik::integrands {
 
 template<class... Factors>
 likelihood_product<Factors...>::likelihood_product(likelihood_outputs layout, Factors... values):
-  factors(std::move(values)...), hessian(layout == likelihood_outputs::value_gradient_hessian) {
+  factors(std::forward<Factors>(values)...),
+  hessian(layout == likelihood_outputs::value_gradient_hessian) {
   size_t parameters = 0, index = 0;
   factors.each([&](integrand const &factor) {
     if(!index) v_n_vars = factor.n_vars();

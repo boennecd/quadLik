@@ -53,7 +53,7 @@ public:
  *
  *   int phi(x)g(x)dx
  *
- * and makes is adaptive by working with
+ * and makes it adaptive by working with
  *
  *   int phi(x, mu, Psi)phi(x, mu, Psi)^(-1)phi(x)g(x)dx
  *
@@ -68,8 +68,8 @@ public:
  */
 template<class Model>
 class adaptive_model final : public integrand {
-  Model model;
-  integrand const &problem() const { return model; }
+  std::decay_t<Model> model;
+  integrand const &problem() const { return likelihood_detail::as_integrand(model); }
   size_t const v_n_vars{problem().n_vars()},
                v_n_out{problem().n_out()};
 
@@ -123,8 +123,8 @@ using adaptive_problem = adaptive_model<detail::any_integrand>;
  */
 template<class Model>
 class rescale_problem final : public integrand {
-  Model model;
-  integrand const &inner_problem() const { return model; }
+  std::decay_t<Model> model;
+  integrand const &inner_problem() const { return likelihood_detail::as_integrand(model); }
   arma::mat Sigma_chol;
   size_t width, p = 0, d = 0;
   bool second = false;
@@ -172,8 +172,8 @@ template<bool comp_grad = false, class Model = detail::any_integrand>
 class rescale_shift_problem final : public integrand  {
   arma::vec m;
   arma::mat Sigma_chol;
-  Model model;
-  integrand const &inner_problem() const { return model; }
+  std::decay_t<Model> model;
+  integrand const &inner_problem() const { return likelihood_detail::as_integrand(model); }
 
   size_t const v_n_vars = Sigma_chol.n_cols,
     n_out_inner{inner_problem().n_out()},

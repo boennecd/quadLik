@@ -166,11 +166,22 @@ context("Joint likelihood derivatives") {
       return copied;
     }();
     integrands::likelihood_product borrowed(std::cref(factor), std::cref(factor));
+    // A generic factory can pass a reference type as a template argument.
+    // The members must still own the factors unless we use std::cref.
+    using input = exponential const &;
+    arma::mat S(1, 1, arma::fill::ones);
+    integrands::likelihood_product<input, input> pair(factor, factor);
+    rescale_problem<input> fixed(S, factor);
+    rescale_shift_problem<false, input> shifted(S, arma::vec{0.}, factor);
+    adaptive_model<input> adapted(factor, mem);
     factor.b[0] = .3;
     auto result = [&](integrand const &problem) {
       return integrate(hermite{12}, problem, mem)[0];
     };
     expect_true(std::abs(result(copy) - std::exp(.08)) < 1e-13);
+    expect_true(std::abs(result(pair) - std::exp(.08)) < 1e-13);
+    for(integrand const *model : std::array<integrand const *,3>{&fixed, &shifted, &adapted})
+      expect_true(std::abs(result(*model) - std::exp(.02)) < 1e-13);
     expect_true(std::abs(result(borrowed) - std::exp(.18)) < 1e-13);
     std::vector<std::unique_ptr<integrand>> missing(1);
     CATCH_REQUIRE_THROWS_AS(integrands::likelihood_product(std::move(missing)),

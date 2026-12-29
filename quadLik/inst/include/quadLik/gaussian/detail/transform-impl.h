@@ -49,7 +49,7 @@ inline adaptive_model<Model>::adaptive_model
   (Model inner, simple_mem_stack<double> &mem,
    double const rel_eps, PSQN::psqn_uint const max_it, double const c1,
    double const c2, double const gr_tol):
-  model(std::move(inner)) {
+  model(std::forward<Model>(inner)) {
     // attempt to find the mode
     mode_problem my_mode_problem(problem(), mem);
     mu.zeros(n_vars());
@@ -197,7 +197,7 @@ inline double rescale_problem<Model>::log_ratio(double const *x, size_t stride, 
 
 template<class Model>
 inline rescale_problem<Model>::rescale_problem(arma::mat const &S, Model inner):
-  model(std::move(inner)),
+  model(std::forward<Model>(inner)),
   Sigma_chol(arma::chol(detail::checked_covariance(S, inner_problem().n_vars()))),
   width(inner_problem().n_out()) {
   if(!width) throw std::invalid_argument("The conditional model has no output");
@@ -206,7 +206,7 @@ inline rescale_problem<Model>::rescale_problem(arma::mat const &S, Model inner):
 template<class Model>
 inline rescale_problem<Model>::rescale_problem(arma::mat const &S, Model inner,
                                         likelihood_outputs layout):
-  rescale_problem(S, std::move(inner)) {
+  rescale_problem(S, std::forward<Model>(inner)) {
   set_layout(layout);
   if(second) prepare_scores(S, S);
 }
@@ -214,7 +214,7 @@ inline rescale_problem<Model>::rescale_problem(arma::mat const &S, Model inner,
 template<class Model>
 inline rescale_problem<Model>::rescale_problem(arma::mat const &S, Model inner,
                                         likelihood_outputs layout, arma::mat const &reference):
-  rescale_problem(reference, std::move(inner)) {
+  rescale_problem(reference, std::forward<Model>(inner)) {
   set_layout(layout);
   prepare_scores(S, reference);
 }
@@ -420,7 +420,7 @@ inline void rescale_problem<Model>::post_process(double *res, simple_mem_stack<d
 template<bool comp_grad, class Model>
 rescale_shift_problem<comp_grad, Model>::rescale_shift_problem
   (arma::mat const &Sigma, arma::vec const &m, Model inner):
-  m{m}, Sigma_chol{arma::chol(Sigma)}, model(std::move(inner)) {
+  m{m}, Sigma_chol{arma::chol(Sigma)}, model(std::forward<Model>(inner)) {
     if(n_out_inner < 1)
       throw std::invalid_argument("n_out_inner < 1");
     if(inner_problem().n_vars() != n_vars())

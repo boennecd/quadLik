@@ -7,6 +7,7 @@
 #include <functional>
 #include <memory>
 #include <tuple>
+#include <type_traits>
 #include <utility>
 #include <vector>
 #include <algorithm>
@@ -119,17 +120,22 @@ inline size_t parameter_count(size_t outputs, likelihood_outputs layout) {
   return p;
 }
 
+// A conversion to a temporary factor would leave a dangling reference.
+inline integrand const &as_integrand(integrand const &value) { return value; }
+inline integrand const &as_integrand(integrand const &&) = delete;
+
 // Visit the current members in parameter order. No addresses survive a move.
 template<class... Factors>
 struct factor_list {
   std::tuple<Factors...> values;
   std::array<size_t, sizeof...(Factors)> widths;
 
-  explicit factor_list(Factors&&... factors): values(std::move(factors)...) {}
+  template<class... Args>
+  explicit factor_list(Args&&... factors): values(std::forward<Args>(factors)...) {}
 
   template<class Visit>
   void each(Visit visit) const {
-    std::apply([&](auto const &...factor) { (visit(factor), ...); }, values);
+    std::apply([&](auto const &...factor) { (visit(as_integrand(factor)), ...); }, values);
   }
 };
 
@@ -138,15 +144,16 @@ struct factor_list<std::vector<T>> {
   std::vector<T> values;
   std::vector<size_t> widths;
 
-  explicit factor_list(std::vector<T> &&factors):
+  explicit factor_list(std::vector<T> factors):
     values(std::move(factors)), widths(values.size()) {}
 
-  static integrand const &get(integrand const &value) { return value; }
+  template<class Factor>
+  static integrand const &get(Factor const &value) { return as_integrand(value); }
 
   template<class Factor>
   static integrand const &get(std::unique_ptr<Factor> const &value) {
     if(!value) throw std::invalid_argument("Null likelihood factor");
-    return *value;
+    return as_integrand(*value);
   }
 
   template<class Visit>
@@ -173,7 +180,8 @@ namespace integrands {
  */
 template<class... Factors>
 class likelihood_product final : public integrand {
-  likelihood_detail::factor_list<Factors...> factors;
+  // A forwarding factory can explicitly supply reference types.
+  likelihood_detail::factor_list<std::decay_t<Factors>...> factors;
   size_t v_n_vars = 0, v_n_out = 1;
   bool hessian;
 
@@ -183,7 +191,7 @@ class likelihood_product final : public integrand {
 
 public:
   explicit likelihood_product(Factors... values):
-    likelihood_product(likelihood_outputs::value_gradient, std::move(values)...) {}
+    likelihood_product(likelihood_outputs::value_gradient, std::forward<Factors>(values)...) {}
   likelihood_product(likelihood_outputs layout, Factors... values);
 
   size_t n_vars() const { return v_n_vars; }

@@ -1011,9 +1011,12 @@ The constructor uses the workspace only during adaptation.
 The compatibility type `adaptive_problem` uses one allocation for the
 whole owned model. It retains `adaptive_problem::mode_problem` for custom
 mode searches. The mode search borrows the model and workspace.
-With a nonzero mean, `rescale_shift_problem<true>` owns the mean and
-uses one allocation for the model. Specify the model type as the second
-template argument for inline storage.
+For a nonzero mean, `rescale_shift_problem<true>` and
+`rescale_shift_problem<false>` own the mean and use one allocation for
+the model. Like `adaptive_problem`, both types are move-only. For example,
+pass a shifted model to `adaptive_model(std::move(shifted), workspace)`.
+For inline storage, specify the model type as the second template argument
+of `rescale_shift_problem`.
 
 To borrow a model, pass `std::cref(model)`. Use this form when your function
 receives only a `const quadLik::integrand &`. Keep the model alive at a

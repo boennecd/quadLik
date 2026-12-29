@@ -476,7 +476,7 @@ checks
 timing[["elapsed"]]
 ```
 
-    ## [1] 1.545
+    ## [1] 1.522
 
 Each row shows the results for one coefficient vector. The last number
 gives the elapsed time in seconds for all six checks. If a check fails,
@@ -718,11 +718,11 @@ data.frame(rule = c("Tensor", "Genz–Keister"), order_or_level = c(order, level
 ```
 
     ##           rule order_or_level points max_gradient_error median_us
-    ## 1       Tensor              6   7776       9.992947e-08  2261.389
-    ## 2 Genz–Keister              7   2033       4.850810e-08   652.098
+    ## 1       Tensor              6   7776       9.992947e-08  2228.480
+    ## 2 Genz–Keister              7   2033       4.850810e-08   618.399
 
 Both rules meet the gradient target. Genz–Keister visits 2,033 points
-per call and tensor visits 7,776. At this accuracy, Genz–Keister was 3.5
+per call and tensor visits 7,776. At this accuracy, Genz–Keister was 3.6
 times as fast in this run. The [five-model
 benchmark](quadLik/benchmark/README.md) also compares other orders and
 includes grid construction.
@@ -1034,10 +1034,13 @@ Use `adaptive_model(std::move(model), workspace)` for inline storage.
 The constructor uses the workspace only during adaptation. The
 compatibility type `adaptive_problem` uses one allocation for the whole
 owned model. It retains `adaptive_problem::mode_problem` for custom mode
-searches. The mode search borrows the model and workspace. With a
-nonzero mean, `rescale_shift_problem<true>` owns the mean and uses one
-allocation for the model. Specify the model type as the second template
-argument for inline storage.
+searches. The mode search borrows the model and workspace. For a nonzero
+mean, `rescale_shift_problem<true>` and `rescale_shift_problem<false>`
+own the mean and use one allocation for the model. Like
+`adaptive_problem`, both types are move-only. For example, pass a
+shifted model to `adaptive_model(std::move(shifted), workspace)`. For
+inline storage, specify the model type as the second template argument
+of `rescale_shift_problem`.
 
 To borrow a model, pass `std::cref(model)`. Use this form when your
 function receives only a `const quadLik::integrand &`. Keep the model
