@@ -158,10 +158,11 @@ Return a list with scalar `logLik`, vector `gradient` and matrix `hessian`.
 Use beta followed by `Sigma[lower.tri(x = Sigma, diag = TRUE)]` in column order.
 
 Run `Rscript /path/to/checkout/quadLik/tools/check-agent.R` with the same library.
-In a local copy of the script, also run `check_case()` with repeated rows
-of Z1 and Z2, different rows of X1 and X2, and both zero and positive
-responses. Include at least two positive responses sharing z2. Repeat
-with a different beta to check that the summaries are current.
+In a local copy, add two calls to `check_case()` inside `check_agent()`.
+Use one cluster with a zero and three positive outcomes. Give the
+positive rows z2 loadings A, B, A with A and B distinct. Repeat a z1
+row too. Vary x1 and x2 within the repeated rows. Use beta in the first
+call and -beta in the second to check that the summaries are current.
 
 ### Acceptance criteria
 
