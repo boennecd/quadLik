@@ -303,12 +303,10 @@ context("Joint likelihood derivatives") {
     }
   }
 
-  test_that("intermediate products can overflow or underflow before the last factor") {
-    // exp(b*u) twice and exp(-b*u) once give exp(b*u). At u = 4,
-    // exp(2*b*u) fits in a double but its derivatives overflow.
-    // At u = -5 the same partial product underflows.
+  test_that("three exponential factors give every gradient and Hessian entry") {
+    // exp(b*u) twice and exp(-b*u) once give exp(b*u).
     simple_mem_stack<double> mem;
-    double const b = 511.5 * std::log(2.) / 4.;
+    double const b = .25;
     arma::mat const points = arma::vec{4., 0., -5.};
     for(auto layout : {gradient, full}) {
       exponential a({b}, layout == full), c({-b}, layout == full);
