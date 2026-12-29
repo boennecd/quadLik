@@ -29,12 +29,18 @@ for 1,000 subjects takes `8 * 15^5 * 1000` bytes (5.66 GiB).
 
 ## Turn a mixed model into a likelihood
 
+The exported R models are examples. If their design matrices or parameter
+constraints do not match the user's model, implement the conditional
+likelihood in C++. You can still use quadLik for mode finding, adaptive
+quadrature and covariance derivatives.
+
 When a user describes a model and asks for a likelihood approximation,
 give them a runnable function and an example. For estimation, return the
 marginal log likelihood, analytic gradient and full Hessian for all unknown
 parameters, including covariance entries. Document the input shapes and
 parameter order. Let the caller change the quadrature order for checks.
-Run both derivative checks below. Keep the checks outside the fitting loop.
+Check the parameter derivatives before fitting. For adaptive quadrature,
+also check the log integrand. Keep both checks outside the fitting loop.
 
 For model fitting and repeated predictions, use C++ by default. Put the
 model and its Rcpp wrapper in one file, such as `model.cpp`. Compile it
@@ -52,11 +58,10 @@ random effect vector. quadLik integrates these quantities together.
 Use `quadLik::log_likelihood()` to convert the integrated results to the
 log scale before summing over independent clusters.
 
-If you estimate both coefficients and a covariance matrix, the Hessian
-also needs the mixed derivatives between them. For a full Hessian, include
-the Gaussian density derivatives in your integrand as described under
-“Differentiate a full covariance”. For a known covariance, use
-`rescale_problem<>` and supply only the conditional model derivatives.
+To estimate all coefficients and the covariance matrix, follow
+[Estimate the coefficients and covariance together](#estimate-the-coefficients-and-covariance-together).
+A single conditional likelihood can supply all the coefficient derivatives.
+Use `likelihood_product` only if you implement the factors separately.
 
 For a one-off fixed GHQ calculation in R, `quadLik::hermite_rule()` gives
 you standard normal nodes and weights. You evaluate your function at
@@ -126,7 +131,8 @@ unless a smooth positive component can guide adaptation.
 ## Return likelihood derivatives at each node
 
 Use `quadLik::arma_integrand`. In `eval()`, each row of points is one node.
-Return one row per node. For d local parameters, use `n_out() = 1 + d + d*d`.
+Return one row per node. For p conditional parameters, use
+`n_out() = 1 + p + p*p`. Exclude the covariance entries here.
 Let f be the positive integrand, s the parameter gradient of log f, and H
 its parameter Hessian. Return these columns in order.
 
@@ -138,53 +144,98 @@ Use the full Hessian in column-major order, including both mixed blocks.
 For stability, subtract a fixed log scale per cluster and restore it after
 taking the log. Hold the scale fixed during differentiation.
 
-Implement `log_integrand`, `log_integrand_grad` (value and gradient), and
-`log_integrand_hess` for adaptation. These derivatives are with respect to the
-**integration variables**. For a centered Gaussian with covariance S,
-rescale first. Keep the wrapped objects alive. Give each worker a workspace.
+For adaptive quadrature, implement `log_integrand()`,
+`log_integrand_grad()` (value and gradient) and `log_integrand_hess()`.
+Differentiate the conditional log likelihood with respect to the random
+effects u, or the reduced variables v if you changed coordinates. These
+derivatives help locate the mode and scale the quadrature nodes.
+The derivatives in `eval()` are with respect to the model parameters.
+
+## Keep the model and workspace valid
+
+`likelihood_product` stores pointers to its factors. `rescale_problem` and
+`adaptive_problem` store references to the models they wrap. Keep each
+model, its factors and any data they reference alive until integration
+finishes. For example, a function that creates a local factor and returns
+only the product leaves the product with a dangling pointer.
+
+Create one `quadLik::simple_mem_stack<double> workspace;` per worker
+outside the cluster loop. Reuse it across clusters. Each call changes
+the workspace as it allocates and releases temporary buffers. Sharing
+one workspace between concurrent calls can corrupt those buffers.
+
+## Estimate the coefficients and covariance together
+
+A single conditional model can estimate all covariance entries across
+independent clusters if the data distinguish the random effects.
+
+For example, suppose every row of Z in every cluster is `(1, 1)`.
+Each predictor then contains the same sum `b = u1 + u2` within a cluster.
+For centered Gaussian effects, b has mean zero and variance
+`S11 + 2*S21 + S22`. Both `(S11, S21, S22) = (1, 0, 1)` and
+`(0.5, 0.25, 1)` give variance 2. They give the same marginal likelihood
+for every possible sample. More clusters with this design cannot separate
+the three entries. Check the design across all clusters. For example,
+paired observations with rows `(1, 0)` and `(0, 1)` let the two effects
+enter separately.
+
+If S enters only through the Gaussian distribution, the conditional
+model needs no derivatives with respect to S. At each optimizer step,
+construct the current positive definite covariance S. For each cluster,
+evaluate the conditional model with the current coefficients.
+`rescale_problem` adds the covariance gradient, the covariance Hessian
+and both coefficient–covariance blocks.
+
+Use your conditional model as `cluster` in the following code.
+Its `eval()` must return the value, gradient and full Hessian.
 
 ```cpp
 using namespace quadLik::gaussian;
-quadLik::simple_mem_stack<double> workspace;
-rescale_problem<> scaled(S, cluster);
-adaptive_problem adapted(scaled, workspace);
-auto result = quadLik::integrate(hermite{order}, adapted, workspace);
+constexpr auto layout = quadLik::likelihood_outputs::value_gradient_hessian;
+rescale_problem model(S, cluster, layout);
+adaptive_problem adapted(model, workspace);
+auto result = quadLik::log_likelihood(hermite{order}, adapted, workspace,
+                                      model.n_parameters());
 ```
 
-Pass `scaled` directly for fixed GHQ. Substitute `genz_keister_cached{5}`
-for `hermite{order}` to try a level 5 sparse grid.
+For separate factors, construct `cluster` as follows before you call
+`rescale_problem`. Use the same random effect coordinates for both factors.
+Each must return its own raw derivatives directly in `eval()`, without
+`post_process()`. The product forms the mixed blocks from the two gradients.
+Apply the Gaussian transformation once to the product.
 
-## Differentiate a full covariance
-
-`rescale_problem<true>` supplies first covariance derivatives only.
-For a joint Hessian, one option is to differentiate the Gaussian density.
-Use a fixed reference covariance S0 equal to S at the evaluation point.
-Rescale by S0. Add the Gaussian log density ratio to the conditional log
-likelihood at v. For centered Gaussians, this term is
-
-```text
-log(phi(v; S) / phi(v; S0))
-  = (log det S0 - log det S + v' (inverse(S0) - inverse(S)) v) / 2.
+```cpp
+quadLik::integrands::likelihood_product cluster({&first, &second}, layout);
 ```
 
-The ratio is one at S0.
-Keep S0 fixed across parameter perturbations. Include the log ratio in
-all callbacks. This makes covariance derivatives testable at fixed nodes.
+Sum the log contributions in common parameter coordinates. For example,
+with two distinct coefficients and two random effects, the order is
+`beta1, beta2, S11, S21, S22`. In R, `result[1]`
+is the log likelihood, `result[2:6]` is the gradient and
+`matrix(data = result[7:31], nrow = 5L)` is the Hessian.
+Negate all three for a minimizer. If the optimizer uses other coordinates,
+apply the chain rule described below.
 
-Use one parameter per lower triangle entry in column order. For direction E,
-put a one in that entry and its reflection (once on the diagonal).
-Let `P = inverse(S)` and `a = P v`. For symmetric directions E and F,
-the log density contributes
+For fixed GHQ, pass `model` directly. For a sparse grid, substitute
+`genz_keister_cached{level}` for `hermite{order}`. If S is known and you
+only need the conditional parameters, use `rescale_problem model(S, cluster)`
+and pass the conditional parameter count to `log_likelihood()`.
 
-```text
-s_E   = (a' E a - trace(P E)) / 2
-H_EF  = trace(P F P E) / 2 - a' E P F a
-```
+With an explicit layout and K random effects, `model.n_parameters()`
+returns d = p + K(K+1)/2.
+The first p parameters are the conditional parameters in factor order.
+Map repeated coefficients to their shared parameter with the Jacobian below.
+Next come `S[lower.tri(x = S, diag = TRUE)]` in column order. For K = 2 these are
+S11, S21 and S22. The S21 derivative already accounts for both symmetric
+entries. The full d by d Hessian includes both mixed blocks.
 
-The log ratio contributes `(inverse(S0) - P) v` to the node gradient
-and `inverse(S0) - P` to the node Hessian. If the conditional model
-does not depend on S, its mixed log curvature with S is zero.
-The outer product above still contributes mixed likelihood derivatives.
+For gradients alone, return the value and p derivatives from `eval()` and
+select `quadLik::likelihood_outputs::value_gradient`. Use the same layout
+for all factors and the covariance wrapper. Omitting the layout on the
+product selects gradient mode. Omitting it on the wrapper fixes S.
+The wrapper assumes that S enters only through the Gaussian distribution.
+If the conditional likelihood also uses S directly, expose that dependence
+as conditional parameters and apply the chain rule.
 
 ## Transform the integrated result
 
@@ -207,8 +258,10 @@ For integrated outputs L, D and Q, the transform gives `log L`,
 `g = D / L` and `H = Q / L - g g'`. Restore any fixed log scale once per
 cluster. Keep `integrate_at` in the derivative check on the raw likelihood scale.
 
-For `S = B Sigma B'`, column E of the covariance Jacobian is
-`vech(B E B')`. Here B is Z for the full row rank reduction.
+For `S = B Sigma B'`, form one Jacobian column per unique entry of Sigma.
+Set E to zero except for a one at that entry and its reflection. Set a
+diagonal entry only once. The column is the lower triangle of `B E B'`
+in column order. Here B is Z for the full row rank reduction.
 Combine this Jacobian with X for eta in a block diagonal matrix J.
 Use identity blocks for unchanged parameters. Return `J' g` and `J' H J`.
 A nonlinear map such as a log Cholesky parameterization also needs
@@ -216,31 +269,89 @@ the second derivatives of the map.
 
 ## Run both derivative checks before fitting
 
-1. Call `quadLik::gaussian::check_adaptive_derivatives(problem, points, workspace)`
-   on the rescaled problem at zero and nonzero standardized points.
-2. Call `quadLik::gaussian::check_extended_derivatives(make_problem, integrate_at,
-   likelihood_outputs::value_gradient_hessian, theta, points, workspace)`
-   in the Gaussian namespace. Include the covariance parameters in theta.
-   Return a fresh integrand from `make_problem(theta)`. Use points in its
-   own coordinates. Accept the base class in `integrate_at`, even when the
-   factory returns a derived class. For example, if the factory returns
-   the unscaled cluster with the log ratio, use
+Use several parameter vectors with correlated positive definite covariances.
+Keep each perturbed covariance positive definite. The checks are independent.
 
-   ```cpp
-   using namespace quadLik::gaussian;
-   auto integrate_at = [&](const quadLik::integrand &cluster) {
-     rescale_problem<> scaled(S0, cluster);
-     return quadLik::integrate(hermite{order}, scaled, workspace);
-   };
-   ```
+1. For adaptive quadrature, call `check_adaptive_derivatives()` on the model
+   before adaptation. It checks the log integrand and its derivatives with
+   respect to the random effects. Include zero and nonzero standardized points.
+2. Call `check_parameter_derivatives()` for fixed or adaptive quadrature.
+   It checks the gradient and optional Hessian against finite differences
+   of the raw integral. By default, it checks only the integral.
 
-   For adaptive rules, rebuild the adaptation inside this lambda on each call.
-3. Require both `.passed()` results. Inspect `.failures` for the source, order,
-   point, component and values. Test several parameters with positive definite,
-   correlated covariances. Keep perturbations inside the positive definite cone.
-4. Check the final log likelihood derivatives independently with finite differences
-   in the original coordinates. Exercise both dimension choices and mixed blocks.
-   Compare values, gradients and Hessians as you refine the rule.
+`theta` contains the parameter values at which you want to check derivatives.
+For joint estimation, start with the conditional coefficients `beta`.
+Append the lower triangle of S in column order. For two coefficients and
+two random effects, use `{beta[0], beta[1], S(0,0), S(1,0), S(1,1)}`.
+
+The checker perturbs `theta` and calls two functions that you supply.
+`make_problem(x)` builds the model for each trial vector x.
+`integrate_at(problem)` returns the raw integral and its derivatives.
+Construct `adaptive_problem` inside this function. Its constructor finds
+the mode and uses the local curvature to set the spread of the nodes
+for that trial model.
+
+`rescale_problem` borrows the conditional model. Keep both in the same
+object during a check. Return that object directly from the factory.
+C++17 constructs it in place. Disable copying so the reference stays
+valid. The conversion operator gives the checker access to the model.
+
+```cpp
+using namespace quadLik::gaussian;
+constexpr auto layout = quadLik::likelihood_outputs::value_gradient_hessian;
+const std::size_t p = beta.size();
+std::vector<double> theta(beta.begin(), beta.end());
+for (std::size_t j = 0; j < S.n_cols; ++j)
+  for (std::size_t i = j; i < S.n_rows; ++i)
+    theta.push_back(S(i,j));
+
+struct Trial {
+  Cluster inner;
+  rescale_problem model;
+
+  // Adapt the Cluster constructor to your data and copy the coefficients.
+  Trial(const arma::vec& beta, const decltype(data)& input, const arma::mat& T)
+    : inner(beta, input), model(T, inner, layout) {}
+  Trial(const Trial&) = delete;
+  operator const quadLik::integrand&() const { return model; }
+};
+auto make_problem = [&](const std::vector<double>& x) {
+  arma::mat T = S;
+  std::size_t k = p;
+  for (std::size_t j = 0; j < T.n_cols; ++j)
+    for (std::size_t i = j; i < T.n_rows; ++i)
+      T(i,j) = T(j,i) = x.at(k++);
+  return Trial(arma::vec(x.data(), p), data, T);
+};
+auto integrate_at = [&](const quadLik::integrand& problem) {
+  adaptive_problem adapted(problem, workspace);
+  return quadLik::integrate(hermite{order}, adapted, workspace);
+};
+std::vector<std::vector<double>> points{
+  std::vector<double>(S.n_rows, 0.), std::vector<double>(S.n_rows, .25)
+};
+auto model = make_problem(theta);
+auto mode = check_adaptive_derivatives(model, points, workspace);
+auto joint = check_parameter_derivatives(make_problem, integrate_at, layout,
+                                         theta, workspace);
+```
+
+Require both `mode.passed()` and `joint.passed()`. Inspect `.failures` for the
+source, order, point, component and values. For fixed quadrature, omit
+the mode check and integrate `problem` directly.
+For a product, keep the individual factors alive as well as the product.
+
+To check the parameter derivatives of `eval()` at individual nodes as well,
+pass `points` after `workspace`. This can reveal errors that cancel during
+integration.
+When you vary covariance entries, use `rescale_problem(T, inner, layout, S)`
+for this check. Keep the reference covariance S fixed as T changes. This
+keeps the random effects at each node fixed. The Gaussian density ratio
+accounts for the change in covariance.
+
+Check the final log likelihood derivatives independently with finite differences
+in the original coordinates. Exercise both dimension choices and mixed blocks.
+Compare values, gradients and Hessians as you refine the rule.
 
 ## Optional simulation check for a fitted model
 

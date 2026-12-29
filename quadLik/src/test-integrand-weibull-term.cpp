@@ -1,6 +1,6 @@
 #include <RcppArmadillo.h>
 #include <quadLik/integrand-weibull-term.h>
-#include <quadLik/gaussian/extended-derivative-check.h>
+#include <quadLik/gaussian/parameter-derivative-check.h>
 #include <quadLik/gaussian/hermite.h>
 #include <testthat.h>
 
@@ -21,9 +21,12 @@ context("conditional Weibull likelihood") {
         return mixed_weibull_term<true>(
           times, event, p[2], arma::vec(p.data(), 2), arma::mat(p.data() + 3, 2, 2));
       };
-      auto const result = gaussian::check_extended_derivatives(
+      std::vector<std::vector<double>> const points{{0., 0.}, {0.3, -0.7}};
+      expect_true(gaussian::check_adaptive_derivatives(
+        model(parameters), points, mem, 0, {}, 1e-8, 0., 1e-3).passed());
+      auto const result = gaussian::check_parameter_derivatives(
         model, integrate_at, gaussian::likelihood_outputs::value_gradient,
-        parameters, {{0., 0.}, {0.3, -0.7}}, mem, 1e-8, 0.);
+        parameters, mem, points, 1e-8, 0.);
       expect_true(result.passed());
     }
   }

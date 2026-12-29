@@ -284,7 +284,7 @@ protected:
 std::vector<double> integrate_cluster(const quadLik::integrand &cluster,
                                       const arma::mat &Sigma, int k, bool nested,
                                       bool adaptive, quadLik::simple_mem_stack<double> &workspace) {
-  const quadLik::gaussian::rescale_problem<> problem(Sigma, cluster);
+  const quadLik::gaussian::rescale_problem problem(Sigma, cluster);
   auto integrate = [&](const quadLik::integrand &model) {
     using namespace quadLik::gaussian;
     if (nested)
@@ -317,7 +317,7 @@ bool check_poisson_derivatives(
     const arma::mat &X, const arma::mat &Z, const arma::mat &Sigma) {
   quadLik::simple_mem_stack<double> workspace;
   const poisson_cluster cluster(beta, y, X, Z, false);
-  const quadLik::gaussian::rescale_problem<> problem(Sigma, cluster);
+  const quadLik::gaussian::rescale_problem problem(Sigma, cluster);
   const auto result = quadLik::gaussian::check_adaptive_derivatives(
     problem, {{0., 0., 0.}, {0.5, -0.4, 0.2}}, workspace);
   return result.passed();
@@ -336,9 +336,9 @@ bool check_likelihood(
   auto integrate_at = [&](const quadLik::integrand &cluster) {
     return integrate_cluster(cluster, Sigma, k, false, adaptive, workspace);
   };
-  const auto result = check_extended_derivatives(
+  const auto result = check_parameter_derivatives(
     make_problem, integrate_at, likelihood_outputs::value_gradient_hessian,
-    beta, {{0., 0., 0.}, {0.5, -0.4, 0.2}}, workspace);
+    beta, workspace, {{0., 0., 0.}, {0.5, -0.4, 0.2}});
   return result.passed();
 }
 ```
@@ -417,9 +417,10 @@ wrapper’s allocations and copies.
 
 ## Check the adaptive derivatives
 
-Compare the analytic derivatives against finite differences at two
-points in the standardized random-effect coordinates. At each point, the
-selected integrand output must be positive and finite.
+For adaptive quadrature, call `check_adaptive_derivatives()` to check
+the log integrand and its derivatives with respect to the random
+effects. This example uses two points in standardized coordinates. At
+each point, the selected integrand output must be positive and finite.
 
 ``` r
 check_poisson_derivatives(beta = beta0, y = y, X = X, Z = Z, Sigma = Sigma)
@@ -433,13 +434,19 @@ and component indices, derivative order, and both values.
 
 ## Check the likelihood derivatives before fitting
 
-Check several coefficient vectors before fitting. Each call to
-`check_extended_derivatives()` checks the adaptive callbacks and the
-derivatives with respect to one $\beta$. It numerically differentiates
-the first output at the supplied random-effect points and again after
-integration. For adaptive quadrature, each perturbation of $\beta$
-requires a new mode and scale. Increase the order if the quadrature
-error exceeds the tolerance.
+Call `check_parameter_derivatives()` separately for the model
+parameters. It compares the gradient and Hessian with finite differences
+of the integrated likelihood. Here the covariance is known, so we vary
+only $\beta$. We also supply two random-effect points to check the
+conditional likelihood derivatives at those points.
+
+Omit the points after `workspace` to check only the integrated
+derivatives. Use this default when you estimate the covariance with
+`rescale_problem(S, cluster, layout)`. For each trial parameter vector,
+`make_problem` builds the model and `integrate_at` integrates it. For
+adaptive quadrature, construct `adaptive_problem` for each trial model.
+It finds the mode and adjusts the spread of the nodes automatically.
+Increase the order until the derivatives stabilize.
 
 ``` r
 trial <- list(start = beta0, positive_slope = c(-0.2, 0.1),
@@ -467,7 +474,7 @@ checks
 timing[["elapsed"]]
 ```
 
-    ## [1] 1.579
+    ## [1] 1.266
 
 Each row shows the results for one coefficient vector. The last number
 gives the elapsed time in seconds for all six checks. If a check fails,
@@ -657,7 +664,7 @@ std::vector<double> logit_example(const arma::mat &eta, const arma::mat &Sigma,
                                   const arma::uvec &category, int k, bool nested) {
   quadLik::simple_mem_stack<double> mem;
   quadLik::mixed_mult_logit_term<true> term(eta, category);
-  quadLik::gaussian::rescale_problem<> model(Sigma, term);
+  quadLik::gaussian::rescale_problem model(Sigma, term);
   quadLik::gaussian::adaptive_problem adapted(model, mem);
   using namespace quadLik::gaussian;
   if (nested)
@@ -709,11 +716,11 @@ data.frame(rule = c("Tensor", "Genz–Keister"), order_or_level = c(order, level
 ```
 
     ##           rule order_or_level points max_gradient_error median_us
-    ## 1       Tensor              6   7776       9.992947e-08  2018.190
-    ## 2 Genz–Keister              7   2033       4.850810e-08   556.317
+    ## 1       Tensor              6   7776       9.992947e-08  1290.469
+    ## 2 Genz–Keister              7   2033       4.850810e-08   377.481
 
 Both rules meet the gradient target. Genz–Keister visits 2,033 points
-per call and tensor visits 7,776. At this accuracy, Genz–Keister was 3.6
+per call and tensor visits 7,776. At this accuracy, Genz–Keister was 3.4
 times as fast in this run. The [five-model
 benchmark](quadLik/benchmark/README.md) also compares other orders and
 includes grid construction.
@@ -964,12 +971,32 @@ and then its parameter derivatives. For two factors $f$ and $g$, the
 product returns $fg$, $g\nabla f$ and $f\nabla g$, in that order. Add
 the corresponding gradient entries for parameters that both factors use.
 
-For a full parameter Hessian, implement a joint `eval()`. The product
-scales each factor’s second derivatives, but it does not compute the
-cross terms between factors. For example, if $f$ depends on $a$ and $g$
-depends on $b$, the mixed derivative of $fg$ is
-$(\partial f/\partial a)(\partial g/\partial b)$. Compute this term at
-each point before integration.
+For a full parameter Hessian, each factor must return its value,
+gradient and full column-major Hessian from `eval()`. Select the Hessian
+layout explicitly. The product then includes the mixed derivatives
+between factors. To estimate the covariance matrix `S`, pass the same
+layout to `rescale_problem` and the product.
+
+``` cpp
+using namespace quadLik::gaussian;
+constexpr auto layout = quadLik::likelihood_outputs::value_gradient_hessian;
+quadLik::integrands::likelihood_product cluster({&first, &second}, layout);
+rescale_problem model(S, cluster, layout);
+auto result = quadLik::log_likelihood(hermite{order}, model, workspace,
+                                      model.n_parameters());
+```
+
+The parameter order is the first factor, the second factor and then the
+lower triangle of `S`, including the diagonal, in column order. Each
+off-diagonal derivative accounts for both symmetric entries. For
+gradients alone, use `quadLik::likelihood_outputs::value_gradient` in
+both constructors and supply the value and gradient for each factor. For
+known `S`, use `rescale_problem model(S, cluster)` and pass the number
+of conditional parameters to `log_likelihood()`.
+
+For shared coefficients, apply the chain rule to the combined gradient
+and Hessian. The installed agent guide shows how to check these
+derivatives.
 
 For adaptation, `log_integrand_grad()` and `log_integrand_hess()` sum
 the derivatives of the log factors with respect to the integration

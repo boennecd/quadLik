@@ -6,61 +6,78 @@
 namespace quadLik::integrands {
 
 inline likelihood_product::likelihood_product
-  (std::vector<integrand const *> const &problems):
-  problems{problems} {
-    if(problems.size() > 0){
-      size_t const n_vars_first{problems[0]->n_vars()};
-      for(integrand const * p : problems){
-        if(p->n_vars() != n_vars_first)
-          throw std::invalid_argument("p->n_vars() != n_vars_first");
-        else if(p->n_out() < 1)
-          throw std::invalid_argument("p->n_out() < 1");
+  (std::vector<integrand const *> const &factors, likelihood_outputs layout):
+  problems{factors}, hessian(layout == likelihood_outputs::value_gradient_hessian) {
+  size_t parameters = 0;
+  for(auto p : problems) {
+    if(!p) throw std::invalid_argument("Null likelihood factor");
+    if(n_outs.empty()) v_n_vars = p->n_vars();
+    if(p->n_vars() != v_n_vars)
+      throw std::invalid_argument("All factors must have the same dimension");
+    auto const width = p->n_out();
+    parameters += likelihood_detail::parameter_count(width, layout);
+    v_n_out = likelihood_detail::output_count(parameters, layout);
+    n_outs.push_back(width);
+  }
+}
+
+// Accumulate both layouts in factor order without dividing by any factor.
+// All partial products and their derivatives must fit in a double.
+template<bool Hessian>
+inline void likelihood_product::eval_product(
+    double const *points, size_t n, double *out, simple_mem_stack<double> &mem) const {
+  constexpr auto layout = Hessian ? likelihood_outputs::value_gradient_hessian :
+                                    likelihood_outputs::value_gradient;
+  auto const d = likelihood_detail::parameter_count(v_n_out, layout);
+  std::fill_n(out, n, 1.);
+  if(problems.empty() || !n) return;
+  simple_mem_stack<double>::scope scratch(mem);
+  auto const max_width = *std::max_element(n_outs.begin(), n_outs.end());
+  auto const factor = mem.get(n * max_width);
+
+  size_t offset = 0;
+  for(size_t f = 0; f < problems.size(); ++f) {
+    auto const p = likelihood_detail::parameter_count(n_outs[f], layout);
+    {
+      simple_mem_stack<double>::scope callback(mem);
+      problems[f]->eval(points, n, factor, mem);
+    }
+
+    // Each new column is one previous column times one factor column.
+    auto multiply = [&](size_t dest, size_t prev, size_t input) {
+      for(size_t k = 0; k < n; ++k)
+        out[dest*n+k] = out[prev*n+k]*factor[input*n+k];
+    };
+    if constexpr(Hessian) {
+      // Form the mixed blocks before scaling the previous gradients.
+      auto block = [&](size_t i, size_t j) { return 1 + d + i + j*d; };
+      for(size_t j = 0; j < offset; ++j)
+        for(size_t i = 0; i < offset; ++i)
+          multiply(block(i,j), block(i,j), 0);
+
+      for(size_t j = 0; j < p; ++j) {
+        for(size_t i = 0; i < offset; ++i) {
+          auto const src = block(i,offset+j), dest = block(offset+j,i);
+          multiply(src, 1+i, 1+j);
+          std::copy_n(out+n*src, n, out+n*dest);
+        }
+        for(size_t i = 0; i < p; ++i)
+          multiply(block(offset+i,offset+j), 0, 1+p+i+j*p);
       }
     }
+    for(size_t j = 0; j < p; ++j)
+      multiply(1+offset+j, 0, 1+j);
+    for(size_t j = 0; j < offset; ++j)
+      multiply(1+j, 1+j, 0);
+    multiply(0, 0, 0);
+    offset += p;
   }
+}
 
-inline void likelihood_product::eval
-  (double const *points, size_t const n_points, double * __restrict__ outs,
-   simple_mem_stack<double> &mem) const {
-  simple_mem_stack<double>::scope scratch(mem);
-  double * const __restrict__ scales{mem.get(n_points * (1 + n_out_inner))},
-         * const __restrict__ outs_inner{scales + n_points};
-
-
-  // call eval on each of the problems while setting the value of the integrand
-  double * const integrands{outs};
-  outs += n_points; // outs are now the derivatives
-  std::fill(integrands, integrands + n_points, 1);
-  {
-    double * outs_inner_p{outs_inner};
-    size_t pi{};
-    for(auto p : problems){
-      simple_mem_stack<double>::scope callback_memory(mem);
-      p->eval(points, n_points, outs_inner_p, mem);
-
-      for(size_t i = 0; i < n_points; ++i)
-        integrands[i] *= outs_inner_p[i];
-      outs_inner_p += n_outs[pi] * n_points;
-      ++pi;
-    }
-  }
-
-  // compute the derivatives
-  double const * outs_inner_p{outs_inner};
-  for(size_t const n_outs_p : n_outs){
-    if(n_outs_p > 1){
-      // compute the scales to use for the derivatives
-      for(size_t i = 0; i < n_points; ++i, ++outs_inner_p)
-        scales[i] = integrands[i] > 0 ? integrands[i] / *outs_inner_p : 0;
-
-      // set the derivatives
-      for(size_t j = 0; j < n_outs_p - 1; ++j)
-        for(size_t i = 0; i < n_points; ++i, ++outs_inner_p, ++outs)
-          *outs = *outs_inner_p * scales[i];
-
-    } else
-      outs_inner_p += n_points;
-  }
+inline void likelihood_product::eval(
+    double const *points, size_t n, double *out, simple_mem_stack<double> &mem) const {
+  if(hessian) eval_product<true>(points, n, out, mem);
+  else eval_product<false>(points, n, out, mem);
 }
 
 inline double likelihood_product::log_integrand
@@ -110,6 +127,7 @@ inline void likelihood_product::log_integrand_hess
 
 inline void likelihood_product::post_process
 (double *res, simple_mem_stack<double> &mem) const {
+  if(hessian) return; // All Hessian blocks are complete at each point.
   double const integral{res[0]};
   res += 1;
 

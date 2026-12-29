@@ -1,56 +1,65 @@
 // SPDX-License-Identifier: Apache-2.0
-#ifndef QUADLIK_EXTENDED_DERIVATIVE_CHECK_H
-#define QUADLIK_EXTENDED_DERIVATIVE_CHECK_H
+#ifndef QUADLIK_PARAMETER_DERIVATIVE_CHECK_H
+#define QUADLIK_PARAMETER_DERIVATIVE_CHECK_H
 
 #include "derivative-check.h"
 
 namespace quadLik::gaussian {
 
-enum class likelihood_outputs { value_gradient, value_gradient_hessian };
+using quadLik::likelihood_outputs;
 
 /**
- * Run check_adaptive_derivatives on output zero at the random-effect points.
- * Supply eval columns [value, gradient, optional full Hessian] with the
- * Hessian in column-major order.
+ * Check derivatives with respect to the parameters in theta. Numerically
+ * differentiate the first integrated output and compare with the reported
+ * gradient and optional full column-major Hessian. Supply raw likelihood
+ * outputs. Increase the order until quadrature error is small enough.
  *
- * Numerically differentiate the first output with respect to the model
- * parameters to check both the gradient and Hessian. Repeat the check
- * after integration. For adaptive quadrature, increase the number of
- * nodes until the quadrature error is small relative to the tolerance.
+ * By default, check only the integral. Pass random_effect_points after
+ * mem to also check eval() at each point. For covariance derivatives at fixed
+ * points, use a fixed reference covariance in rescale_problem. The ordinary
+ * constructor suffices for the integral. Call check_adaptive_derivatives()
+ * separately to check log derivatives with respect to the random effects.
  *
  * make_problem(theta) returns a problem with its parameters set to theta.
+ * The result can own the model and convert to integrand const &.
  * integrate_at(problem) returns all integrated outputs. Apply the same rule
  * on each call and rebuild any parameter-dependent transformations there.
  * For integral failures point_index is zero. For other failures it indexes
  * random_effect_points. All indices are zero-based.
  */
 template<class MakeProblem, class Integrate>
-derivative_check_result check_extended_derivatives(
+derivative_check_result check_parameter_derivatives(
   MakeProblem &&make_problem, Integrate &&integrate_at, likelihood_outputs layout,
-  std::vector<double> const &theta,
-  std::vector<std::vector<double>> const &random_effect_points,
-  simple_mem_stack<double> &mem, double abs_tol = 1e-7, double rel_tol = 1e-6,
-  double step = 1e-3)
+  std::vector<double> const &theta, simple_mem_stack<double> &mem,
+  std::vector<std::vector<double>> const &random_effect_points = {},
+  double abs_tol = 1e-7, double rel_tol = 1e-6, double step = 1e-3)
 {
   if(theta.empty() || !std::all_of(theta.begin(), theta.end(),
                                   [](double x){ return std::isfinite(x); }))
     throw std::invalid_argument("provide a nonempty vector of finite parameters");
   if(layout != likelihood_outputs::value_gradient && layout != likelihood_outputs::value_gradient_hessian)
     throw std::invalid_argument("unknown likelihood output layout");
+  detail::check_derivative_tolerances(abs_tol, rel_tol);
   auto const n = theta.size();
   bool const hessian = layout == likelihood_outputs::value_gradient_hessian;
   if(hessian && n > (std::vector<double>().max_size() - 1 - n) / n)
     throw std::length_error("the likelihood Hessian is too large");
   auto const size = 1 + n + (hessian ? n * n : 0);
 
-  auto problem = make_problem(theta);
+  // A factory may return a holder that owns the model and its factors.
+  auto storage = make_problem(theta);
+  integrand const &problem = storage;
   auto check_size = [&](integrand const &p){
     if(p.n_out() != size || p.n_vars() != problem.n_vars())
       throw std::invalid_argument("problem dimensions differ from the likelihood layout or random-effect dimension");
   };
   check_size(problem);
-  auto checks = check_adaptive_derivatives(
-    problem, random_effect_points, mem, 0, {}, abs_tol, rel_tol, step);
+  if(problem.n_vars() == 0)
+    throw std::invalid_argument("provide at least one integration variable");
+  for(auto const &point : random_effect_points)
+    detail::check_derivative_point(point, problem.n_vars());
+
+  derivative_check_result checks;
 
   auto check_outputs = [&](auto evaluate, derivative_check_reference source, std::size_t point_index){
     auto values = [&](integrand const &p){

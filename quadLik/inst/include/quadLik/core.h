@@ -12,7 +12,7 @@
 #include <quadLik/gaussian/genz-keister.h>
 #include <quadLik/gaussian/genz-keister-cache.h>
 #include <quadLik/gaussian/derivative-check.h>
-#include <quadLik/gaussian/extended-derivative-check.h>
+#include <quadLik/gaussian/parameter-derivative-check.h>
 
 #include <quadLik/integrand-expected-survival.h>
 #include <quadLik/integrand-mixed-mult-logit-term.h>

@@ -51,6 +51,20 @@ struct derivative_check_result {
   bool passed() const { return failures.empty(); }
 };
 
+namespace detail {
+inline void check_derivative_tolerances(double abs_tol, double rel_tol) {
+  if(!std::isfinite(abs_tol) || !std::isfinite(rel_tol) ||
+     abs_tol < 0 || rel_tol < 0 || (abs_tol == 0 && rel_tol == 0))
+    throw std::invalid_argument("provide finite, nonnegative tolerances with at least one positive");
+}
+
+inline void check_derivative_point(std::vector<double> const &point, std::size_t n) {
+  if(point.size() != n ||
+     !std::all_of(point.begin(), point.end(), [](double x){ return std::isfinite(x); }))
+    throw std::invalid_argument("each point must contain n_vars() finite coordinates");
+}
+} // namespace detail
+
 /**
  * Check eval and the adaptive mode objective at the given points. Use
  * integrand_index to select the zero-based output of eval whose logarithm is
@@ -85,9 +99,7 @@ inline derivative_check_result check_adaptive_derivatives(
   std::size_t const n = problem.n_vars();
   if(n == 0 || points.empty() || integrand_index >= problem.n_out())
     throw std::invalid_argument("provide points and a valid integrand output");
-  if(!std::isfinite(abs_tol) || !std::isfinite(rel_tol) ||
-     abs_tol < 0 || rel_tol < 0 || (abs_tol == 0 && rel_tol == 0))
-    throw std::invalid_argument("provide finite, nonnegative tolerances with at least one positive");
+  detail::check_derivative_tolerances(abs_tol, rel_tol);
 
   adaptive_problem::mode_problem mode(problem, mem);
   std::vector<derivative_evaluator> evaluate{
@@ -116,9 +128,7 @@ inline derivative_check_result check_adaptive_derivatives(
   derivative_check_result result;
   for(std::size_t p = 0; p < points.size(); ++p){
     auto const &point = points[p];
-    if(point.size() != n ||
-       !std::all_of(point.begin(), point.end(), [](double x){ return std::isfinite(x); }))
-      throw std::invalid_argument("each point must contain n_vars() finite coordinates");
+    detail::check_derivative_point(point, n);
 
     auto compare = [&](derivative_check_reference source, unsigned order,
                        std::size_t component, double reported, double reference){
