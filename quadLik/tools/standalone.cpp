@@ -48,6 +48,20 @@ int main() {
   gaussian::rescale_problem model(covariance, term);
   gaussian::adaptive_problem adaptive(model, mem);
   auto const grid = gaussian::make_genz_keister_grid(2, 16);
+  // Independent standard normals have E[X^2 Y^2] = 1.
+  double moment = 0;
+  auto accumulate = [&](gaussian::node_batch const &batch) {
+    for(size_t i = 0; i < batch.n_points; ++i) {
+      double const xy = batch.points[i] * batch.points[i + batch.n_points];
+      moment += batch.weights[i] * xy * xy;
+    }
+  };
+  gaussian::for_each_batch(grid, accumulate);
+  if(!(std::abs(moment - 1.) < 1e-12)) return 1;
+  moment = 0;
+  gaussian::for_each_batch(gaussian::hermite{4}, 2, mem, accumulate);
+  if(!(std::abs(moment - 1.) < 1e-12)) return 1;
+
   // The second column is -0.5 times the first. For v ~ N(0, 0.085),
   // integrate S(0.8 | log scale = -0.2 + v) * f(1.1 | log scale = 0.1 - v/2).
   for(integrand const *problem : {static_cast<integrand const *>(&model),

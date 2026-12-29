@@ -3,6 +3,7 @@
 #define QUADLIK_GAUSSIAN_HERMITE_H
 
 #include "hermite-rule.h"
+#include "node-batch.h"
 #include "../detail/accumulate-batch.h"
 
 namespace quadLik::gaussian {
@@ -132,6 +133,43 @@ inline void integrate_rule(double *out, prepared_hermite const &rule,
 struct hermite {
   int order;
 };
+
+/// Generate one tensor batch at a time for visit(node_batch). As in
+/// integrate(), each batch has at least one full axis (rule.n_nodes rows).
+/// Each additional axis must keep the row count strictly below target_size.
+/// Supply 1 to 512 variables and a positive target size.
+/// Use a separate workspace per worker. The callback may use this workspace
+/// for scratch and must leave its own marks balanced.
+template<class Visit>
+inline void for_each_batch(prepared_hermite const &rule, size_t n_vars,
+                           simple_mem_stack<double> &mem, Visit &&visit,
+                           size_t target_size = default_batch_size) {
+  if(n_vars == 0 || n_vars > 512 || target_size == 0)
+    throw std::invalid_argument("Supply 1 to 512 variables and a positive batch size");
+  // Bound both the next axis product in the kernel and the scratch allocation.
+  size_t const max_rows = std::max(rule.n_nodes, target_size);
+  if(max_rows > std::numeric_limits<size_t>::max() / rule.n_nodes ||
+     max_rows > std::vector<double>().max_size() / (1 + n_vars))
+    throw std::length_error("Hermite batch exceeds supported dimensions");
+
+  size_t offset = 0;
+  // No integrand outputs are needed for a read-only traversal.
+  detail::visit_tensor_batches({rule.nodes, rule.weights, rule.n_nodes}, n_vars, 0,
+    mem, target_size, [&](double const *x, double const *w, size_t n, double *) {
+      if(n > std::numeric_limits<size_t>::max() - offset)
+        throw std::length_error("Hermite point count exceeds supported dimensions");
+      simple_mem_stack<double>::scope callback_memory(mem);
+      visit(node_batch{x, w, n, n_vars, offset});
+      offset += n;
+    });
+}
+
+/// Select the tensor rule by order.
+template<class Visit>
+inline void for_each_batch(hermite rule, size_t n_vars, simple_mem_stack<double> &mem,
+                           Visit &&visit, size_t target_size = default_batch_size) {
+  for_each_batch(hermite_rule(rule.order), n_vars, mem, visit, target_size);
+}
 
 inline void integrate_rule(double *out, hermite rule,
                            integrand const &problem, simple_mem_stack<double> &mem,

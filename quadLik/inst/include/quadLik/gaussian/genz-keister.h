@@ -3,6 +3,7 @@
 #define QUADLIK_GENZ_KEISTER_H
 
 #include "../detail/accumulate-batch.h"
+#include "node-batch.h"
 #include <limits>
 #include "detail/genz-keister-data.h"
 #include <array>
@@ -21,6 +22,11 @@ inline void check_sparse_batch(size_t dim, size_t outputs, size_t target_size) {
 } // namespace detail
 
 class genz_keister_grid;
+/// Visit the stored batches without copying the grid. Keep the grid alive
+/// and unchanged until the last call to visit(node_batch) returns.
+template<class Visit>
+inline void for_each_batch(genz_keister_grid const &grid, Visit &&visit);
+
 /// Write n_out() values to a result buffer disjoint from the integration inputs.
 inline void integrate_rule(double * __restrict__ res, genz_keister_grid const &grid, integrand const &problem,
                 simple_mem_stack<double> &mem);
@@ -39,6 +45,16 @@ public:
     return sizeof(*this) + (points.capacity() + weights.capacity()) * sizeof(double);
   }
 
+  template<class Visit>
+  friend void for_each_batch(genz_keister_grid const &grid, Visit &&visit) {
+    for(size_t start = 0; start < grid.n_points();) {
+      size_t const n = std::min(grid.batch_size, grid.n_points() - start);
+      visit(node_batch{grid.points.data() + start * grid.dimension,
+                       grid.weights.data() + start, n, grid.dimension, start});
+      start += n;
+    }
+  }
+
   friend void integrate_rule(double * __restrict__ res, genz_keister_grid const &grid,
                   integrand const &problem, simple_mem_stack<double> &mem) {
     if(problem.n_vars() != grid.dimension)
@@ -50,13 +66,10 @@ public:
     detail::check_sparse_batch(grid.dimension, outputs, capacity);
     double *outs = mem.get(capacity * outputs);
     std::fill_n(res, outputs, 0.);
-    for(size_t start = 0; start < grid.n_points();) {
-      size_t const n = std::min(capacity, grid.n_points() - start);
-      // Each batch directly views the next contiguous block of stored coordinates.
-      quadLik::detail::accumulate_batch(res, outputs, outs, n, grid.points.data() + start * grid.dimension,
-                               grid.weights.data() + start, problem, mem);
-      start += n;
-    }
+    for_each_batch(grid, [&](node_batch const &batch) {
+      quadLik::detail::accumulate_batch(res, outputs, outs, batch.n_points,
+                                        batch.points, batch.weights, problem, mem);
+    });
     problem.post_process(res, mem);
   }
 };

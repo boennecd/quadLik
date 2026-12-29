@@ -7,7 +7,9 @@
 #include <quadLik/integrand-weibull-term.h>
 #include <quadLik/gaussian/genz-keister-cache.h>
 
+#include <array>
 #include <cmath>
+#include <numeric>
 #include <random>
 
 namespace {
@@ -203,6 +205,110 @@ struct moments : quadLik::integrand {
     ++post_calls;
   }
 };
+}
+
+context("Read-only Gaussian batches") {
+  test_that("explicit posterior weights reproduce the three integrated sums") {
+    using namespace quadLik;
+    struct likelihood : integrand {
+      size_t n_vars() const override { return 2; }
+      size_t n_out() const override { return 3; }
+      mutable std::vector<std::array<double, 2>> points;
+
+      void eval(double const *x, size_t n, double *out,
+                simple_mem_stack<double> &) const override {
+        for(size_t i = 0; i < n; ++i) {
+          points.push_back({x[i], x[i+n]});
+          double const b = x[i] + .5*x[i+n];
+          double const L = std::exp(-.5*(1-b)*(1-b));
+          out[i] = L;
+          out[i+n] = L*b;
+          out[i+2*n] = L*b*b;
+        }
+      }
+    };
+    simple_mem_stack<double> mem;
+    auto check = [&](auto const &rule, size_t count, size_t last, bool signed_rule,
+                     auto traverse, auto... options) {
+      likelihood model;
+      auto const sums = integrate(rule, model, mem, options...);
+      CATCH_REQUIRE(model.points.size() == count);
+      std::vector<double> mass;
+      size_t last_size = 0;
+      traverse([&](gaussian::node_batch const &batch) {
+        CATCH_REQUIRE(batch.n_vars == 2);
+        CATCH_REQUIRE(batch.offset == mass.size());
+        last_size = batch.n_points;
+        for(size_t i = 0; i < batch.n_points; ++i) {
+          double const x = batch.points[i], y = batch.points[i + batch.n_points];
+          auto const &point = model.points.at(batch.offset + i);
+          expect_true(x == point[0]);
+          expect_true(y == point[1]);
+          double const residual = 1 - x - .5*y;
+          mass.push_back(batch.weights[i] * std::exp(-.5*residual*residual));
+        }
+      });
+      CATCH_REQUIRE(mass.size() == count);
+      expect_true(last_size == last);
+      expect_true((*std::min_element(mass.begin(), mass.end()) < 0) == signed_rule);
+
+      // Normalize once, then match the saved masses to nodes on a second pass.
+      double const A = std::accumulate(mass.begin(), mass.end(), 0.);
+      double const mean = sums[1] / sums[0];
+      double first = 0, variance = 0;
+      traverse([&](gaussian::node_batch const &batch) {
+        for(size_t i = 0; i < batch.n_points; ++i) {
+          double const b = batch.points[i] + .5*batch.points[i + batch.n_points];
+          double const weight = mass.at(batch.offset + i) / A;
+          first += weight * b;
+          variance += weight * (b-mean)*(b-mean);
+        }
+      });
+      // Allow for different summation orders over at most 37 terms.
+      expect_true(std::abs(A - sums[0]) < 1e-13);
+      expect_true(std::abs(first - mean) < 1e-13);
+      expect_true(std::abs(variance - (sums[2]/sums[0] - mean*mean)) < 1e-13);
+    };
+
+    auto const tensor = gaussian::hermite_rule(5);
+    check(tensor, 25, 5, false, [&](auto visit) {
+      gaussian::for_each_batch(tensor, 2, mem, visit, 7);
+    }, 7);
+    auto const grid = gaussian::make_genz_keister_grid(2, 5, 7);
+    check(grid, 37, 2, true, [&](auto visit) {
+      gaussian::for_each_batch(grid, visit);
+    });
+  }
+
+  test_that("tensor callbacks can rewind scratch and throw without damaging the workspace") {
+    using namespace quadLik;
+    simple_mem_stack<double> mem;
+    double *caller = mem.get(1);
+    *caller = 42.;
+    double *next;
+    {
+      simple_mem_stack<double>::scope probe(mem);
+      next = mem.get(1);
+    }
+    auto stop = [&](gaussian::node_batch const &batch) {
+      mem.reset_to_mark();
+      std::fill_n(mem.get(32), 32, -1.);
+      expect_true(batch.offset == 0);
+      expect_true(batch.n_points == 3);
+      expect_true(std::abs(batch.weights[1] - 1./9) < 1e-14);
+      expect_true(batch.points[1 + batch.n_points] == 0.);
+      throw std::runtime_error("Stop after the first batch");
+    };
+    gaussian::hermite const rule{3};
+    CATCH_REQUIRE_THROWS_AS(gaussian::for_each_batch(rule, 0, mem, stop), std::invalid_argument);
+    CATCH_REQUIRE_THROWS_AS(gaussian::for_each_batch(rule, 513, mem, stop), std::invalid_argument);
+    CATCH_REQUIRE_THROWS_AS(gaussian::for_each_batch(rule, 2, mem, stop, 0), std::invalid_argument);
+    CATCH_REQUIRE_THROWS_AS(gaussian::for_each_batch(
+      rule, 2, mem, stop, std::numeric_limits<size_t>::max()), std::length_error);
+    CATCH_REQUIRE_THROWS_AS(gaussian::for_each_batch(rule, 2, mem, stop, 9), std::runtime_error);
+    expect_true(*caller == 42.);
+    expect_true(mem.get(1) == next);
+  }
 }
 
 context("Tensor quadrature workspace") {

@@ -106,6 +106,40 @@ Compare rules at the same accuracy. Refine the order or level until each
 requested output stabilizes. For a sign-changing integrand, use a fixed rule
 unless a smooth positive component can guide adaptation.
 
+## Read individual nodes and weights
+
+If a few sums do not suffice, use `quadLik::gaussian::for_each_batch()`.
+For example, an EM update can reuse the same posterior at many trial
+values of a parameter. Choose one of these calls for your callback.
+
+```cpp
+using namespace quadLik::gaussian;
+quadLik::simple_mem_stack<double> workspace;
+for_each_batch(hermite{15}, dimension, workspace, visit, 128);
+
+auto grid = make_genz_keister_grid(dimension, 5, 128);
+for_each_batch(grid, visit);
+```
+
+You can also pass `hermite_rule(15)` or dereference a cached grid handle.
+The tensor rule generates one batch at a time. Each batch contains at least
+one full axis, even if the order exceeds the target size. The sparse rule
+reads the stored batches directly.
+
+In `visit(node_batch const &batch)`, read coordinate j of row i from
+`batch.points[i + j*batch.n_points]` and its weight from `batch.weights[i]`.
+There are `batch.n_vars` columns. Use the actual row count in the last batch.
+Copy any data you need after the callback returns. With the same rule,
+dimension and batch size, `batch.offset + i` gives the same zero-based
+point index on each pass, in the order used by `integrate()`.
+
+The nodes and weights describe the standard normal rule before covariance
+transformations or adaptation. Apply any required transformations and
+weight corrections yourself. For fixed quadrature, multiply each weight by
+the conditional likelihood. Keep the signs of sparse weights. Check that
+the sum of the products is positive and finite. Divide each product by
+this sum to get the posterior weights.
+
 ## Plan each cluster before you integrate
 
 1. Write the conditional log likelihood as a sum. Include each observation's
