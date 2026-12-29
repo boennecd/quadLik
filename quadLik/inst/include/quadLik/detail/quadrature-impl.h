@@ -71,43 +71,39 @@ inline void likelihood_product::eval
    simple_mem_stack<double> &mem) const {
   if(hessian) return eval_hessian(points, n_points, outs, mem);
   simple_mem_stack<double>::scope scratch(mem);
-  double * const __restrict__ scales{mem.get(n_points * (1 + n_out_inner))},
-         * const __restrict__ outs_inner{scales + n_points};
-
-
-  // call eval on each of the problems while setting the value of the integrand
-  double * const integrands{outs};
-  outs += n_points; // outs are now the derivatives
-  std::fill(integrands, integrands + n_points, 1);
-  {
-    double * outs_inner_p{outs_inner};
-    size_t pi{};
-    for(auto p : problems){
-      simple_mem_stack<double>::scope callback_memory(mem);
-      p->eval(points, n_points, outs_inner_p, mem);
-
-      for(size_t i = 0; i < n_points; ++i)
-        integrands[i] *= outs_inner_p[i];
-      outs_inner_p += n_outs[pi] * n_points;
-      ++pi;
+  // Multiply each gradient by the factors before it, then by those
+  // after it. Dividing the final product loses derivatives if it underflows.
+  std::fill_n(outs, n_points, 1.);
+  double *gradient = outs + n_points;
+  double *factor = mem.get(n_points * n_out_inner);
+  for(size_t f = 0; f < problems.size(); ++f) {
+    {
+      simple_mem_stack<double>::scope callback(mem);
+      problems[f]->eval(points, n_points, factor, mem);
     }
+    for(size_t j = 1; j < n_outs[f]; ++j, gradient += n_points)
+      for(size_t k = 0; k < n_points; ++k)
+        gradient[k] = outs[k] * factor[j*n_points + k];
+    for(size_t k = 0; k < n_points; ++k)
+      outs[k] *= factor[k];
+    factor += n_points * n_outs[f];
   }
 
-  // compute the derivatives
-  double const * outs_inner_p{outs_inner};
-  for(size_t const n_outs_p : n_outs){
-    if(n_outs_p > 1){
-      // compute the scales to use for the derivatives
-      for(size_t i = 0; i < n_points; ++i, ++outs_inner_p)
-        scales[i] = integrands[i] > 0 ? integrands[i] / *outs_inner_p : 0;
-
-      // set the derivatives
-      for(size_t j = 0; j < n_outs_p - 1; ++j)
-        for(size_t i = 0; i < n_points; ++i, ++outs_inner_p, ++outs)
-          *outs = *outs_inner_p * scales[i];
-
-    } else
-      outs_inner_p += n_points;
+  if(problems.size() < 2) return;
+  // Reuse the last factor's value column for the running suffix product.
+  factor -= n_points * n_outs.back();
+  double *const suffix = factor;
+  gradient -= n_points * (n_outs.back() - 1);
+  for(size_t f = problems.size() - 1; f > 0; --f) {
+    factor -= n_points * n_outs[f-1];
+    for(size_t j = 1; j < n_outs[f-1]; ++j) {
+      gradient -= n_points;
+      for(size_t k = 0; k < n_points; ++k)
+        gradient[k] *= suffix[k];
+    }
+    if(f > 1)
+      for(size_t k = 0; k < n_points; ++k)
+        suffix[k] *= factor[k];
   }
 }
 

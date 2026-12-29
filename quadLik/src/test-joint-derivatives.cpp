@@ -5,6 +5,7 @@ namespace {
 using namespace quadLik;
 using namespace quadLik::gaussian;
 constexpr auto full = likelihood_outputs::value_gradient_hessian;
+constexpr auto gradient = likelihood_outputs::value_gradient;
 
 // f(u; b) = exp(b' u). Its marginal log likelihood is b' Sigma b / 2.
 struct exponential final : arma_integrand {
@@ -33,6 +34,37 @@ struct exponential final : arma_integrand {
   }
   arma::mat log_integrand_hess(arma::vec const &, simple_mem_stack<double> &) const override {
     return arma::zeros<arma::mat>(n_vars(), n_vars());
+  }
+};
+
+// One parameter regardless of the dimension of u. The log curvature
+// differs from that of the exponential factor and affects adaptation.
+struct normal_kernel final : arma_integrand {
+  double a;
+  arma::vec w;
+  bool second;
+  normal_kernel(double a, arma::vec w, likelihood_outputs layout)
+    : a(a), w(w), second(layout == full) {}
+  size_t n_vars() const override { return w.n_elem; }
+  size_t n_out() const override { return second ? 3 : 2; }
+  arma::mat eval(arma::mat const &x, simple_mem_stack<double> &) const override {
+    arma::vec r = x*w - a;
+    arma::mat out(x.n_rows, n_out());
+    out.col(0) = arma::exp(-.5 * arma::square(r));
+    out.col(1) = out.col(0) % r;
+    if(second) out.col(2) = out.col(0) % (arma::square(r) - 1.);
+    return out;
+  }
+  double log_integrand(arma::vec const &u, simple_mem_stack<double> &) const override {
+    double r = arma::dot(w, u) - a;
+    return -.5*r*r;
+  }
+  log_integrand_gradient log_integrand_grad(
+      arma::vec const &u, simple_mem_stack<double> &mem) const override {
+    return {log_integrand(u, mem), (a - arma::dot(w, u))*w};
+  }
+  arma::mat log_integrand_hess(arma::vec const &, simple_mem_stack<double> &) const override {
+    return -w*w.t();
   }
 };
 }
@@ -107,13 +139,80 @@ context("Joint likelihood derivatives") {
     // along with both factors' coefficients, before and after integration.
     auto check = [&](arma::mat const &T) {
       std::vector<double> theta{.2, -.3, -.1, .2, T(0,0), T(1,0), T(1,1)};
-      auto result = check_extended_derivatives(make, integrate_at, full, theta,
-        {{0.,0.}, {.5,-.4}, {.1,.2}, {-.4,.2}}, mem);
+      std::vector<std::vector<double>> points{{0.,0.}, {.5,-.4}, {.1,.2}, {-.4,.2}};
+      expect_true(check_adaptive_derivatives(make(theta), points, mem).passed());
+      auto result = check_parameter_derivatives(make, integrate_at, full, theta, points, mem);
       expect_true(result.passed());
     };
     check(S);
     // Exercise the density ratio with different variances and covariance.
     check(arma::mat{{.6, -.1}, {-.1, .9}});
+  }
+
+  test_that("one- and two-parameter factors agree across layouts in either order") {
+    struct mixed {
+      normal_kernel a;
+      exponential b;
+      integrands::likelihood_product product;
+      rescale_problem model;
+      mixed(std::vector<double> const &x, bool reverse, likelihood_outputs layout):
+        a(x[reverse ? 2 : 0], {.4, -.25}, layout),
+        b({x[reverse ? 0 : 1], x[reverse ? 1 : 2]}, layout == full),
+        product(reverse ? std::vector<integrand const *>{&b, &a} :
+                          std::vector<integrand const *>{&a, &b}, layout),
+        model(arma::mat{{x[3],x[4]}, {x[4],x[5]}}, product, layout) {}
+      mixed(mixed const &) = delete;
+      operator integrand const &() const { return model; }
+    };
+    simple_mem_stack<double> mem;
+    auto integrate_at = [&](integrand const &problem) {
+      adaptive_problem adapted(problem, mem);
+      return integrate(hermite{8}, adapted, mem);
+    };
+    for(bool reverse : {false, true}) {
+      std::vector<double> theta{.35, -.2, .15, .8, -.1, .6};
+      if(reverse) std::rotate(theta.begin(), theta.begin()+1, theta.begin()+3);
+      mixed first(theta, reverse, gradient), second(theta, reverse, full);
+      // Check the raw factors at several nodes in a single batch.
+      arma::mat points{{0.,0.}, {.5,-.4}, {-.3,.2}};
+      auto g = quadLik::eval(first.product, points, mem);
+      auto h = quadLik::eval(second.product, points, mem);
+      expect_true(g.n_cols == 4);
+      expect_true(h.n_cols == 13);
+      expect_true(arma::approx_equal(g, h.head_cols(4), "absdiff", 1e-14));
+      auto grad = integrate_at(first), joint = integrate_at(second);
+      expect_true(grad.size() == 7);
+      expect_true(joint.size() == 43);
+      for(size_t j=0; j<grad.size(); ++j)
+        expect_true(std::abs(grad[j] - joint[j]) < 1e-12);
+
+      // Rebuild the ordinary covariance transform at each perturbation.
+      for(auto layout : {gradient, full}) {
+        auto make = [&](std::vector<double> const &x) { return mixed(x, reverse, layout); };
+        expect_true(check_adaptive_derivatives(make(theta), {{0.,0.}, {.5,-.4}}, mem).passed());
+        expect_true(check_parameter_derivatives(make, integrate_at, layout, theta, {}, mem).passed());
+      }
+    }
+  }
+
+  test_that("one conditional parameter works with one or two random effects") {
+    struct single {
+      normal_kernel term;
+      rescale_problem model;
+      single(std::vector<double> const &x, likelihood_outputs layout):
+        term(x[0], x.size() == 2 ? arma::vec{.4} : arma::vec{.4, -.25}, layout),
+        model(x.size() == 2 ? arma::mat(1,1,arma::fill::value(x[1])) :
+              arma::mat{{x[1],x[2]}, {x[2],x[3]}}, term, layout) {}
+      single(single const &) = delete;
+      operator integrand const &() const { return model; }
+    };
+    simple_mem_stack<double> mem;
+    auto integrate_at = [&](integrand const &p) { return integrate(hermite{16}, p, mem); };
+    for(auto layout : {gradient, full}) {
+      auto make = [&](std::vector<double> const &x) { return single(x, layout); };
+      expect_true(check_parameter_derivatives(make, integrate_at, layout, {.3,.8}, {}, mem).passed());
+      expect_true(check_parameter_derivatives(make, integrate_at, layout, {.3,.8,.2,.6}, {}, mem).passed());
+    }
   }
 
   test_that("logit times Weibull supplies the joint gradient including variance") {
@@ -144,30 +243,46 @@ context("Joint likelihood derivatives") {
       adaptive_problem adapted(problem, mem);
       return integrate(hermite{24}, adapted, mem);
     };
-    auto result = check_extended_derivatives(make, integrate_at, layout, theta,
-                                             {{0.}, {-.4}, {.7}}, mem);
+    std::vector<std::vector<double>> points{{0.}, {-.4}, {.7}};
+    expect_true(check_adaptive_derivatives(make(theta), points, mem).passed());
+    auto result = check_parameter_derivatives(make, integrate_at, layout, theta, points, mem);
     expect_true(result.passed());
   }
 
   test_that("three factors include mixed derivatives even at a zero") {
     struct linear final : integrand {
       double value;
-      explicit linear(double x): value(x) {}
+      bool second;
+      linear(double x, bool second): value(x), second(second) {}
       size_t n_vars() const override { return 1; }
-      size_t n_out() const override { return 3; }
+      size_t n_out() const override { return second ? 3 : 2; }
       void eval(double const *, size_t n, double *out, simple_mem_stack<double> &) const override {
         std::fill_n(out, n, value);
         std::fill_n(out+n, n, 1.);
-        std::fill_n(out+2*n, n, 0.);
+        if(second) std::fill_n(out+2*n, n, 0.);
       }
     };
-    linear f(2.), g(0.), h(3.);
-    integrands::likelihood_product product({&f,&g,&h}, full);
     simple_mem_stack<double> mem;
-    double point = 0., raw[13];
-    product.eval(&point, 1, raw, mem);
+    auto evaluate = [&](double x, double y, likelihood_outputs layout) {
+      linear f(x, layout == full), g(y, layout == full), h(3., layout == full);
+      integrands::likelihood_product product({&f,&g,&h}, layout);
+      std::vector<double> raw(product.n_out());
+      double point = 0.;
+      product.eval(&point, 1, raw.data(), mem);
+      return raw;
+    };
     std::vector<double> const expected{0., 0.,6.,0., 0.,3.,0., 3.,0.,2., 0.,2.,0.};
-    expect_true(std::equal(expected.begin(), expected.end(), raw));
+    expect_true(evaluate(2., 0., full) == expected);
+    for(auto layout : {gradient, full}) {
+      auto zero = evaluate(2., 0., layout);
+      expect_true(std::equal(expected.begin(), expected.begin()+4, zero.begin()));
+      // The product underflows, but two gradient entries are representable.
+      double const tiny = 1e-200;
+      auto small = evaluate(tiny, tiny, layout);
+      expect_true(small[0] == 0.);
+      expect_true(small[1] == 3*tiny);
+      expect_true(small[2] == 3*tiny);
+    }
   }
 
   test_that("gradient and Hessian layouts use the same unique covariance entries") {

@@ -330,7 +330,7 @@ bool check_likelihood(
   auto integrate_at = [&](const quadLik::integrand &cluster) {
     return integrate_cluster(cluster, Sigma, k, false, adaptive, workspace);
   };
-  const auto result = check_extended_derivatives(
+  const auto result = check_parameter_derivatives(
     make_problem, integrate_at, likelihood_outputs::value_gradient_hessian,
     beta, {{0., 0., 0.}, {0.5, -0.4, 0.2}}, workspace);
   return result.passed();
@@ -411,9 +411,10 @@ wrapper’s allocations and copies.
 
 ## Check the adaptive derivatives
 
-Compare the analytic derivatives against finite differences at two
-points in the standardized random-effect coordinates. At each point, the
-selected integrand output must be positive and finite.
+For adaptive quadrature, call `check_adaptive_derivatives()` to check
+the log integrand and its derivatives with respect to the random
+effects. This example uses two points in standardized coordinates. At
+each point, the selected integrand output must be positive and finite.
 
 ``` r
 check_poisson_derivatives(beta = beta0, y = y, X = X, Z = Z, Sigma = Sigma)
@@ -427,13 +428,18 @@ and component indices, derivative order, and both values.
 
 ## Check the likelihood derivatives before fitting
 
-Check several coefficient vectors before fitting. Each call to
-`check_extended_derivatives()` checks the adaptive callbacks and the
-derivatives with respect to one $\beta$. It numerically differentiates
-the first output at the supplied random-effect points and again after
-integration. For adaptive quadrature, each perturbation of $\beta$
-requires a new mode and scale. Increase the order if the quadrature
-error exceeds the tolerance.
+Call `check_parameter_derivatives()` separately for the model
+parameters. It compares the gradient and Hessian with finite differences
+of the integrated likelihood. Here the covariance is known, so we vary
+only $\beta$. We also supply two random-effect points to check the
+conditional likelihood derivatives at those points.
+
+To check only the integrated derivatives, pass `{}` in place of the
+points. Use this option when you estimate the covariance with
+`rescale_problem(S, cluster, layout)`. Rebuild the model with the trial
+covariance at each perturbation. For adaptive quadrature, recompute the
+mode and scale each time. Increase the order until the derivatives
+stabilize.
 
 ``` r
 trial <- list(start = beta0, positive_slope = c(-0.2, 0.1),
@@ -461,7 +467,7 @@ checks
 timing[["elapsed"]]
 ```
 
-    ## [1] 1.011
+    ## [1] 1.266
 
 Each row shows the results for one coefficient vector. The last number
 gives the elapsed time in seconds for all six checks. If a check fails,
@@ -703,11 +709,11 @@ data.frame(rule = c("Tensor", "Genz–Keister"), order_or_level = c(order, level
 ```
 
     ##           rule order_or_level points max_gradient_error median_us
-    ## 1       Tensor              6   7776       9.992947e-08  1901.401
-    ## 2 Genz–Keister              7   2033       4.850810e-08   516.747
+    ## 1       Tensor              6   7776       9.992947e-08  1290.469
+    ## 2 Genz–Keister              7   2033       4.850810e-08   377.481
 
 Both rules meet the gradient target. Genz–Keister visits 2,033 points
-per call and tensor visits 7,776. At this accuracy, Genz–Keister was 3.7
+per call and tensor visits 7,776. At this accuracy, Genz–Keister was 3.4
 times as fast in this run. The [five-model
 benchmark](https://github.com/boennecd/quadLik/blob/main/quadLik/benchmark/README.md) also compares other orders and
 includes grid construction.

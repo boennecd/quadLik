@@ -39,7 +39,8 @@ give them a runnable function and an example. For estimation, return the
 marginal log likelihood, analytic gradient and full Hessian for all unknown
 parameters, including covariance entries. Document the input shapes and
 parameter order. Let the caller change the quadrature order for checks.
-Run both derivative checks below. Keep the checks outside the fitting loop.
+Check the parameter derivatives before fitting. For adaptive quadrature,
+also check the log integrand. Keep both checks outside the fitting loop.
 
 For model fitting and repeated predictions, use C++ by default. Put the
 model and its Rcpp wrapper in one file, such as `model.cpp`. Compile it
@@ -268,21 +269,21 @@ the second derivatives of the map.
 
 ## Run both derivative checks before fitting
 
-Check several parameter vectors with correlated positive definite covariances.
-Use zero and nonzero standardized points. Keep perturbations inside the
-positive definite cone. Run these checks outside the fitting loop.
+Use several parameter vectors with correlated positive definite covariances.
+Keep each perturbed covariance positive definite. The checks are independent.
 
-Use the four-argument constructor for finite differences. Set S to the
-covariance at the parameter vector you want to check. Build T from each
-trial vector the checker supplies. For example, when checking a variance
-of 0.4, S stays at 0.4 while T takes values such as 0.4 + h and 0.4 - h.
+1. For adaptive quadrature, call `check_adaptive_derivatives()` on the model
+   before adaptation. It checks the log integrand and its derivatives with
+   respect to the random effects. Include zero and nonzero standardized points.
+2. Call `check_parameter_derivatives()` for fixed or adaptive quadrature.
+   It checks the gradient and optional Hessian against finite differences
+   of the raw integral. Pass `{}` for the points to check only the integral.
+   Rebuild the model with each trial parameter vector. For adaptive quadrature,
+   recompute the mode and scale in `integrate_at`.
 
-In `rescale_problem(T, inner, layout, S)`, S maps a standardized node
-to the same random effect at every trial. The wrapper multiplies the
-conditional likelihood there by the ratio of the Gaussian densities
-under T and S. This checks the covariance derivatives without moving the
-random effect. When T equals S, the ratio is one. For ordinary fitting,
-use the three-argument constructor with the current covariance.
+For joint estimation, put the p conditional parameters first in `theta`.
+Append the lower triangle of S in column order. Build T from each trial
+vector and use the same three-argument constructor as in the fitting loop.
 
 `rescale_problem` borrows the conditional model. Keep both in the same
 object during a check. Return that object directly from the factory.
@@ -297,9 +298,8 @@ struct Trial {
   rescale_problem model;
 
   // Adapt the Cluster constructor to your data and copy the coefficients.
-  Trial(const arma::vec& beta, const decltype(data)& input,
-        const arma::mat& T, const arma::mat& S)
-    : inner(beta, input), model(T, inner, layout, S) {}
+  Trial(const arma::vec& beta, const decltype(data)& input, const arma::mat& T)
+    : inner(beta, input), model(T, inner, layout) {}
   Trial(const Trial&) = delete;
   operator const quadLik::integrand&() const { return model; }
 };
@@ -309,7 +309,7 @@ auto make_problem = [&](const std::vector<double>& x) {
   for (std::size_t j = 0; j < T.n_cols; ++j)
     for (std::size_t i = j; i < T.n_rows; ++i)
       T(i,j) = T(j,i) = x.at(k++);
-  return Trial(arma::vec(x.data(), p), data, T, S);
+  return Trial(arma::vec(x.data(), p), data, T);
 };
 auto integrate_at = [&](const quadLik::integrand& problem) {
   adaptive_problem adapted(problem, workspace);
@@ -317,14 +317,20 @@ auto integrate_at = [&](const quadLik::integrand& problem) {
 };
 auto model = make_problem(theta);
 auto mode = check_adaptive_derivatives(model, points, workspace);
-auto joint = check_extended_derivatives(make_problem, integrate_at, layout,
-                                        theta, points, workspace);
+auto joint = check_parameter_derivatives(make_problem, integrate_at, layout,
+                                         theta, {}, workspace);
 ```
 
 Require both `mode.passed()` and `joint.passed()`. Inspect `.failures` for the
-source, order, point, component and values. For fixed quadrature, integrate
-`problem` directly. Always return raw integrals from `integrate_at`.
+source, order, point, component and values. For fixed quadrature, omit
+the mode check and integrate `problem` directly. Return raw integrals from `integrate_at`.
 For a product, keep the individual factors alive as well as the product.
+
+For an additional pointwise parameter check, supply points in place of `{}`.
+When you vary covariance entries, use `rescale_problem(T, inner, layout, S)`
+for this check. Keep the reference covariance S fixed as T changes. This
+keeps the random effects at each node fixed. The Gaussian density ratio
+accounts for the change in covariance.
 
 Check the final log likelihood derivatives independently with finite differences
 in the original coordinates. Exercise both dimension choices and mixed blocks.

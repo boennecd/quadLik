@@ -118,25 +118,11 @@ inline size_t parameter_count(size_t outputs, likelihood_outputs layout) {
 namespace integrands {
 
 /**
- * The full Hessian layout uses the product rule without division and accepts
- * zero factors. The default gradient layout requires strictly positive
- * factor values g_1(x), g_2(x), ..., g_l(x). It assumes
- *
- *  1. the first entries, g_(11)(x), g_(21)(x), ..., g_(l1)(x), are for the
- *     integral
- *
- *       A = int prod_(i = 1)^l g_(i1)(x) dmu(x)
- *
- *  2. the remaining entries are derivatives in the form of
- *
- *       g_i' = d/dz_i g_i(x; z_i).
- *
- * for some fixed vector z_i. The function then returns the estimator of A in
- * the first element and the derivatives of A for each z_i. The latter
- * derivatives are stored in the order the problems are passed and can be
- * computed with
- *
- *   int g_j'(x) / g_(j1)(x)prod_(i = 1)^l g_(i1)(x) dmu(x)
+ * Multiply the first output of each factor. Both derivative layouts
+ * use the product rule without division, including at a zero factor.
+ * Each factor contributes one parameter block in input order. For
+ * parameter j of factor i, return its derivative times the product of
+ * all other factors. The full Hessian also includes mixed blocks.
  */
 class likelihood_product final : public integrand  {
   std::vector<integrand const *> problems;

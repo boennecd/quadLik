@@ -1,6 +1,6 @@
 #include <RcppArmadillo.h>
 #include <quadLik/likelihood.h>
-#include <quadLik/gaussian/extended-derivative-check.h>
+#include <quadLik/gaussian/parameter-derivative-check.h>
 #include <quadLik/gaussian/genz-keister.h>
 #include <quadLik/gaussian/transform.h>
 #include <testthat.h>
@@ -83,7 +83,7 @@ context("Integrated likelihood derivatives") {
     check(adapted);
   }
 
-  test_that("the extended check covers each layout, parameter point and rule") {
+  test_that("the two checks report different derivatives for each layout and rule") {
     auto const grid = gaussian::make_genz_keister_grid(1, 16);
     std::vector<std::vector<double>> const points{{-.4}, {.7}};
     simple_mem_stack<double> mem;
@@ -105,10 +105,15 @@ context("Integrated likelihood derivatives") {
           auto make_problem = [&](std::vector<double> const &x){
             return exponential_term(x, hessian, corrupt && x[0] > 0);
           };
+          auto check_mode = [&](std::vector<double> const &theta){
+            return gaussian::check_adaptive_derivatives(make_problem(theta), points, mem);
+          };
           auto check = [&](std::vector<double> const &theta){
-            return gaussian::check_extended_derivatives(
+            return gaussian::check_parameter_derivatives(
               make_problem, integrate_at, outputs, theta, points, mem);
           };
+          expect_true(check_mode(first).passed());
+          expect_true(check_mode(second).passed());
           expect_true(check(first).passed());
           expect_true(check(second).passed());
           corrupt = true;
@@ -119,7 +124,14 @@ context("Integrated likelihood derivatives") {
               return f.source == s && f.order == order && f.point_index == point && f.component == component;
             });
           };
-          expect_true(detected(source::preceding_derivative, 2, 0, 0));
+          auto const mode = check_mode(second);
+          expect_true(std::any_of(mode.failures.begin(), mode.failures.end(), [](auto const &f){
+            return f.source == source::preceding_derivative && f.order == 2 &&
+              f.point_index == 0 && f.component == 0;
+          }));
+          expect_true(std::all_of(failed.begin(), failed.end(), [](auto const &f){
+            return f.source == source::parameter_integrand || f.source == source::integral;
+          }));
           expect_true(detected(source::parameter_integrand, 1, 1, p - 1));
           expect_true(detected(source::integral, 1, 0, p - 1));
           if(hessian){
@@ -140,14 +152,18 @@ context("Integrated likelihood derivatives") {
       return term;
     };
     auto integrate_at = [&](integrand const &term){ return integrate(grid, term, mem); };
-    auto const result = gaussian::check_extended_derivatives(
-      make_problem, integrate_at, layout::value_gradient_hessian,
-      {.4, -.1, -.08}, {{-.4}, {.7}}, mem);
-    auto const &failures = result.failures;
-    expect_true(failures.size() == 1);
-    expect_true(failures.at(0).source == source::integral);
-    expect_true(failures.at(0).order == 2);
-    expect_true(failures.at(0).component == 6);
+    auto check = [&](std::vector<std::vector<double>> const &points) {
+      auto const result = gaussian::check_parameter_derivatives(
+        make_problem, integrate_at, layout::value_gradient_hessian,
+        {.4, -.1, -.08}, points, mem);
+      auto const &failures = result.failures;
+      expect_true(failures.size() == 1);
+      expect_true(failures.at(0).source == source::integral);
+      expect_true(failures.at(0).order == 2);
+      expect_true(failures.at(0).component == 6);
+    };
+    check({});
+    check({{-.4}, {.7}});
   }
 
   test_that("the checker rejects missing blocks and invalid parameters") {
@@ -156,11 +172,15 @@ context("Integrated likelihood derivatives") {
     auto grid = gaussian::make_genz_keister_grid(1, 16);
     auto integrate_at = [&](integrand const &term){ return integrate(grid, term, mem); };
     auto check = [&](layout outputs, std::vector<double> const &theta){
-      return gaussian::check_extended_derivatives(make_problem, integrate_at, outputs, theta, {{0.}}, mem);
+      return gaussian::check_parameter_derivatives(make_problem, integrate_at, outputs, theta, {{0.}}, mem);
     };
     CATCH_REQUIRE_THROWS_AS(check(layout::value_gradient_hessian, {.1, -.2}), std::invalid_argument);
     CATCH_REQUIRE_THROWS_AS(check(static_cast<layout>(99), {.1, -.2}), std::invalid_argument);
     CATCH_REQUIRE_THROWS_AS(check(layout::value_gradient, {}), std::invalid_argument);
     CATCH_REQUIRE_THROWS_AS(check(layout::value_gradient, {.1, std::numeric_limits<double>::quiet_NaN()}), std::invalid_argument);
+    CATCH_REQUIRE_THROWS_AS(gaussian::check_parameter_derivatives(
+      make_problem, integrate_at, layout::value_gradient, {.1}, {{0., 0.}}, mem), std::invalid_argument);
+    CATCH_REQUIRE_THROWS_AS(gaussian::check_parameter_derivatives(
+      make_problem, integrate_at, layout::value_gradient, {.1}, {}, mem, 0., 0.), std::invalid_argument);
   }
 }

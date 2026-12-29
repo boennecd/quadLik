@@ -155,9 +155,10 @@ Run `Rscript /path/to/checkout/quadLik/tools/check-agent.R` with the same librar
 ### Acceptance criteria
 
 - Verify that the agent used the installed package. Require successful calls to
-  `check_adaptive_derivatives()` and `check_extended_derivatives()`. Check the
-  full likelihood Hessian, including covariance parameters, before and after
-  integration. Inspect the results for several parameter vectors.
+  `check_adaptive_derivatives()` and `check_parameter_derivatives()` separately.
+  Check the log integrand in random-effect coordinates and the full integrated
+  likelihood Hessian in parameter coordinates, including the covariance.
+  Inspect the results for several parameter vectors.
 - Verify that the solution uses `quadLik::log_likelihood()` or
   `quadLik::add_log_likelihood()` on raw integrals. Check that the agent
   transforms each contribution once and sums in common parameter coordinates.

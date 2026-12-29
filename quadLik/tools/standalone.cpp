@@ -33,6 +33,12 @@ int main() {
   for(size_t i = 0; i < expected.size(); ++i)
     if(!(std::abs(actual[i] - expected[i]) < 1e-12)) return 1;
 
+  // Fixed quadrature needs only eval(). This factor has no log callbacks.
+  auto make_factor = [](std::vector<double> const &x) { return linear_factor(x[0]); };
+  auto integrate_at = [&](integrand const &f) { return integrate(gaussian::hermite{4}, f, mem); };
+  if(!gaussian::check_parameter_derivatives(
+       make_factor, integrate_at, layout, {.25}, {{-.5}, {.5}}, mem).passed()) return 1;
+
   arma::mat const Z{{0.25, -0.125}, {-0.15, 0.075}};
   arma::mat const covariance{{1., 0.}, {0., 1.}};
   mixed_weibull_term<true> term(arma::vec{0.8, 1.1}, arma::vec{0, 1}, 1.2,
