@@ -81,6 +81,29 @@ The repository's `AGENTS.md` is a symlink to this file.
 - Derive the Hermite rules from the orthonormal recurrence. Generate the
   tables with `tools/generate-hermite.cpp` when the solver changes.
 
+## Maintain the installed agent guide
+
+Write `inst/AGENTS.md` for agents that use quadLik to solve a user's
+problem. Assume they have the installed package and the user's model
+description.
+
+- Explain how to choose an approach, implement it efficiently and
+  verify the result.
+- Describe what quadLik provides and what the caller must implement.
+- State the assumptions, limitations and common sources of errors.
+- Keep instructions independent of the models in the vignette and
+  the developer tests.
+- Use short examples to explain general principles. Put complete
+  worked examples in the vignette.
+- Refer to installed files when useful. Do not assume access to the
+  source repository.
+- Keep package development instructions and the acceptance criteria
+  for agent tests in this file.
+
+When an agent makes a mistake, identify the general cause before
+updating the installed guide. Check that the new guidance also applies
+to a different model.
+
 ## Test the installed guide with a fresh agent
 
 The installed guide in `inst/AGENTS.md` helps users approximate integrals.
