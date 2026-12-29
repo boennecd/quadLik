@@ -338,7 +338,7 @@ bool check_likelihood(
   };
   const auto result = check_parameter_derivatives(
     make_problem, integrate_at, likelihood_outputs::value_gradient_hessian,
-    beta, {{0., 0., 0.}, {0.5, -0.4, 0.2}}, workspace);
+    beta, workspace, {{0., 0., 0.}, {0.5, -0.4, 0.2}});
   return result.passed();
 }
 ```
@@ -440,12 +440,13 @@ of the integrated likelihood. Here the covariance is known, so we vary
 only $\beta$. We also supply two random-effect points to check the
 conditional likelihood derivatives at those points.
 
-To check only the integrated derivatives, pass `{}` in place of the
-points. Use this option when you estimate the covariance with
-`rescale_problem(S, cluster, layout)`. Rebuild the model with the trial
-covariance at each perturbation. For adaptive quadrature, recompute the
-mode and scale each time. Increase the order until the derivatives
-stabilize.
+Omit the points after `workspace` to check only the integrated
+derivatives. Use this default when you estimate the covariance with
+`rescale_problem(S, cluster, layout)`. For each trial parameter vector,
+`make_problem` builds the model and `integrate_at` integrates it. For
+adaptive quadrature, construct `adaptive_problem` for each trial model.
+It finds the mode and adjusts the spread of the nodes automatically.
+Increase the order until the derivatives stabilize.
 
 ``` r
 trial <- list(start = beta0, positive_slope = c(-0.2, 0.1),

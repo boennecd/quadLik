@@ -141,7 +141,7 @@ context("Joint likelihood derivatives") {
       std::vector<double> theta{.2, -.3, -.1, .2, T(0,0), T(1,0), T(1,1)};
       std::vector<std::vector<double>> points{{0.,0.}, {.5,-.4}, {.1,.2}, {-.4,.2}};
       expect_true(check_adaptive_derivatives(make(theta), points, mem).passed());
-      auto result = check_parameter_derivatives(make, integrate_at, full, theta, points, mem);
+      auto result = check_parameter_derivatives(make, integrate_at, full, theta, mem, points);
       expect_true(result.passed());
     };
     check(S);
@@ -190,7 +190,7 @@ context("Joint likelihood derivatives") {
       for(auto layout : {gradient, full}) {
         auto make = [&](std::vector<double> const &x) { return mixed(x, reverse, layout); };
         expect_true(check_adaptive_derivatives(make(theta), {{0.,0.}, {.5,-.4}}, mem).passed());
-        expect_true(check_parameter_derivatives(make, integrate_at, layout, theta, {}, mem).passed());
+        expect_true(check_parameter_derivatives(make, integrate_at, layout, theta, mem).passed());
       }
     }
   }
@@ -210,8 +210,8 @@ context("Joint likelihood derivatives") {
     auto integrate_at = [&](integrand const &p) { return integrate(hermite{16}, p, mem); };
     for(auto layout : {gradient, full}) {
       auto make = [&](std::vector<double> const &x) { return single(x, layout); };
-      expect_true(check_parameter_derivatives(make, integrate_at, layout, {.3,.8}, {}, mem).passed());
-      expect_true(check_parameter_derivatives(make, integrate_at, layout, {.3,.8,.2,.6}, {}, mem).passed());
+      expect_true(check_parameter_derivatives(make, integrate_at, layout, {.3,.8}, mem).passed());
+      expect_true(check_parameter_derivatives(make, integrate_at, layout, {.3,.8,.2,.6}, mem).passed());
     }
   }
 
@@ -245,7 +245,7 @@ context("Joint likelihood derivatives") {
     };
     std::vector<std::vector<double>> points{{0.}, {-.4}, {.7}};
     expect_true(check_adaptive_derivatives(make(theta), points, mem).passed());
-    auto result = check_parameter_derivatives(make, integrate_at, layout, theta, points, mem);
+    auto result = check_parameter_derivatives(make, integrate_at, layout, theta, mem, points);
     expect_true(result.passed());
   }
 

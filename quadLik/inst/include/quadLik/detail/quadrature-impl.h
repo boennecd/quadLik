@@ -35,10 +35,11 @@ inline void likelihood_product::eval_product(
   auto const max_width = *std::max_element(n_outs.begin(), n_outs.end());
   auto const factor = mem.get(n * max_width);
 
-  // Every intermediate term contains factor values and at most two
-  // derivatives. Allow a binary exponent from -255 to 255 for
-  // each derivative and 512 for the product of values. Carry individual
-  // binary exponents only if a partial product might go out of range.
+  // For A(a) B(b) C, a mixed Hessian entry is A'(a) B'(b) C.
+  // A diagonal entry is A''(a) B(b) C. Thus at most two factors
+  // contribute derivatives. Bound each derivative by 2^(+/-255)
+  // and the remaining product by 2^(+/-512), since 2*255 + 512 = 1022.
+  // Outside these bounds, track a separate binary exponent per output.
   auto const m = problems.size();
   double lower = 1., upper = 1.;
   auto needs_scaling = [&](size_t width) {

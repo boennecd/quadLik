@@ -110,7 +110,7 @@ context("Integrated likelihood derivatives") {
           };
           auto check = [&](std::vector<double> const &theta){
             return gaussian::check_parameter_derivatives(
-              make_problem, integrate_at, outputs, theta, points, mem);
+              make_problem, integrate_at, outputs, theta, mem, points);
           };
           expect_true(check_mode(first).passed());
           expect_true(check_mode(second).passed());
@@ -152,18 +152,18 @@ context("Integrated likelihood derivatives") {
       return term;
     };
     auto integrate_at = [&](integrand const &term){ return integrate(grid, term, mem); };
-    auto check = [&](std::vector<std::vector<double>> const &points) {
-      auto const result = gaussian::check_parameter_derivatives(
-        make_problem, integrate_at, layout::value_gradient_hessian,
-        {.4, -.1, -.08}, points, mem);
+    auto check = [&](gaussian::derivative_check_result const &result) {
       auto const &failures = result.failures;
       expect_true(failures.size() == 1);
       expect_true(failures.at(0).source == source::integral);
       expect_true(failures.at(0).order == 2);
       expect_true(failures.at(0).component == 6);
     };
-    check({});
-    check({{-.4}, {.7}});
+    std::vector<double> const theta{.4, -.1, -.08};
+    check(gaussian::check_parameter_derivatives(
+      make_problem, integrate_at, layout::value_gradient_hessian, theta, mem));
+    check(gaussian::check_parameter_derivatives(
+      make_problem, integrate_at, layout::value_gradient_hessian, theta, mem, {{-.4}, {.7}}));
   }
 
   test_that("the checker rejects missing blocks and invalid parameters") {
@@ -172,15 +172,15 @@ context("Integrated likelihood derivatives") {
     auto grid = gaussian::make_genz_keister_grid(1, 16);
     auto integrate_at = [&](integrand const &term){ return integrate(grid, term, mem); };
     auto check = [&](layout outputs, std::vector<double> const &theta){
-      return gaussian::check_parameter_derivatives(make_problem, integrate_at, outputs, theta, {{0.}}, mem);
+      return gaussian::check_parameter_derivatives(make_problem, integrate_at, outputs, theta, mem, {{0.}});
     };
     CATCH_REQUIRE_THROWS_AS(check(layout::value_gradient_hessian, {.1, -.2}), std::invalid_argument);
     CATCH_REQUIRE_THROWS_AS(check(static_cast<layout>(99), {.1, -.2}), std::invalid_argument);
     CATCH_REQUIRE_THROWS_AS(check(layout::value_gradient, {}), std::invalid_argument);
     CATCH_REQUIRE_THROWS_AS(check(layout::value_gradient, {.1, std::numeric_limits<double>::quiet_NaN()}), std::invalid_argument);
     CATCH_REQUIRE_THROWS_AS(gaussian::check_parameter_derivatives(
-      make_problem, integrate_at, layout::value_gradient, {.1}, {{0., 0.}}, mem), std::invalid_argument);
+      make_problem, integrate_at, layout::value_gradient, {.1}, mem, {{0., 0.}}), std::invalid_argument);
     CATCH_REQUIRE_THROWS_AS(gaussian::check_parameter_derivatives(
-      make_problem, integrate_at, layout::value_gradient, {.1}, {}, mem, 0., 0.), std::invalid_argument);
+      make_problem, integrate_at, layout::value_gradient, {.1}, mem, {}, 0., 0.), std::invalid_argument);
   }
 }

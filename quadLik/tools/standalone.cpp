@@ -37,7 +37,9 @@ int main() {
   auto make_factor = [](std::vector<double> const &x) { return linear_factor(x[0]); };
   auto integrate_at = [&](integrand const &f) { return integrate(gaussian::hermite{4}, f, mem); };
   if(!gaussian::check_parameter_derivatives(
-       make_factor, integrate_at, layout, {.25}, {{-.5}, {.5}}, mem).passed()) return 1;
+       make_factor, integrate_at, layout, {.25}, mem).passed()) return 1;
+  if(!gaussian::check_parameter_derivatives(
+       make_factor, integrate_at, layout, {.25}, mem, {{-.5}, {.5}}).passed()) return 1;
 
   arma::mat const Z{{0.25, -0.125}, {-0.15, 0.075}};
   arma::mat const covariance{{1., 0.}, {0., 1.}};

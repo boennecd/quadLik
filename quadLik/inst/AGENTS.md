@@ -277,13 +277,19 @@ Keep each perturbed covariance positive definite. The checks are independent.
    respect to the random effects. Include zero and nonzero standardized points.
 2. Call `check_parameter_derivatives()` for fixed or adaptive quadrature.
    It checks the gradient and optional Hessian against finite differences
-   of the raw integral. Pass `{}` for the points to check only the integral.
-   Rebuild the model with each trial parameter vector. For adaptive quadrature,
-   recompute the mode and scale in `integrate_at`.
+   of the raw integral. By default, it checks only the integral.
 
-For joint estimation, put the p conditional parameters first in `theta`.
-Append the lower triangle of S in column order. Build T from each trial
-vector and use the same three-argument constructor as in the fitting loop.
+`theta` contains the parameter values at which you want to check derivatives.
+For joint estimation, start with the conditional coefficients `beta`.
+Append the lower triangle of S in column order. For two coefficients and
+two random effects, use `{beta[0], beta[1], S(0,0), S(1,0), S(1,1)}`.
+
+The checker perturbs `theta` and calls two functions that you supply.
+`make_problem(x)` builds the model for each trial vector x.
+`integrate_at(problem)` returns the raw integral and its derivatives.
+Construct `adaptive_problem` inside this function. Its constructor finds
+the mode and uses the local curvature to set the spread of the nodes
+for that trial model.
 
 `rescale_problem` borrows the conditional model. Keep both in the same
 object during a check. Return that object directly from the factory.
@@ -293,6 +299,12 @@ valid. The conversion operator gives the checker access to the model.
 ```cpp
 using namespace quadLik::gaussian;
 constexpr auto layout = quadLik::likelihood_outputs::value_gradient_hessian;
+const std::size_t p = beta.size();
+std::vector<double> theta(beta.begin(), beta.end());
+for (std::size_t j = 0; j < S.n_cols; ++j)
+  for (std::size_t i = j; i < S.n_rows; ++i)
+    theta.push_back(S(i,j));
+
 struct Trial {
   Cluster inner;
   rescale_problem model;
@@ -315,18 +327,23 @@ auto integrate_at = [&](const quadLik::integrand& problem) {
   adaptive_problem adapted(problem, workspace);
   return quadLik::integrate(hermite{order}, adapted, workspace);
 };
+std::vector<std::vector<double>> points{
+  std::vector<double>(S.n_rows, 0.), std::vector<double>(S.n_rows, .25)
+};
 auto model = make_problem(theta);
 auto mode = check_adaptive_derivatives(model, points, workspace);
 auto joint = check_parameter_derivatives(make_problem, integrate_at, layout,
-                                         theta, {}, workspace);
+                                         theta, workspace);
 ```
 
 Require both `mode.passed()` and `joint.passed()`. Inspect `.failures` for the
 source, order, point, component and values. For fixed quadrature, omit
-the mode check and integrate `problem` directly. Return raw integrals from `integrate_at`.
+the mode check and integrate `problem` directly.
 For a product, keep the individual factors alive as well as the product.
 
-For an additional pointwise parameter check, supply points in place of `{}`.
+To check the parameter derivatives of `eval()` at individual nodes as well,
+pass `points` after `workspace`. This can reveal errors that cancel during
+integration.
 When you vary covariance entries, use `rescale_problem(T, inner, layout, S)`
 for this check. Keep the reference covariance S fixed as T changes. This
 keeps the random effects at each node fixed. The Gaussian density ratio

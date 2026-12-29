@@ -14,8 +14,8 @@ using quadLik::likelihood_outputs;
  * gradient and optional full column-major Hessian. Supply raw likelihood
  * outputs. Increase the order until quadrature error is small enough.
  *
- * Pass {} for random_effect_points to check only the integral. With points,
- * also check eval() at each point. For covariance derivatives at fixed
+ * By default, check only the integral. Pass random_effect_points after
+ * mem to also check eval() at each point. For covariance derivatives at fixed
  * points, use a fixed reference covariance in rescale_problem. The ordinary
  * constructor suffices for the integral. Call check_adaptive_derivatives()
  * separately to check log derivatives with respect to the random effects.
@@ -30,10 +30,9 @@ using quadLik::likelihood_outputs;
 template<class MakeProblem, class Integrate>
 derivative_check_result check_parameter_derivatives(
   MakeProblem &&make_problem, Integrate &&integrate_at, likelihood_outputs layout,
-  std::vector<double> const &theta,
-  std::vector<std::vector<double>> const &random_effect_points,
-  simple_mem_stack<double> &mem, double abs_tol = 1e-7, double rel_tol = 1e-6,
-  double step = 1e-3)
+  std::vector<double> const &theta, simple_mem_stack<double> &mem,
+  std::vector<std::vector<double>> const &random_effect_points = {},
+  double abs_tol = 1e-7, double rel_tol = 1e-6, double step = 1e-3)
 {
   if(theta.empty() || !std::all_of(theta.begin(), theta.end(),
                                   [](double x){ return std::isfinite(x); }))

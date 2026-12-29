@@ -26,7 +26,7 @@ context("conditional Weibull likelihood") {
         model(parameters), points, mem, 0, {}, 1e-8, 0., 1e-3).passed());
       auto const result = gaussian::check_parameter_derivatives(
         model, integrate_at, gaussian::likelihood_outputs::value_gradient,
-        parameters, points, mem, 1e-8, 0.);
+        parameters, mem, points, 1e-8, 0.);
       expect_true(result.passed());
     }
   }
