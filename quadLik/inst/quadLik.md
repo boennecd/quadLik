@@ -879,6 +879,70 @@ To use `quadLik::gaussian::adaptive_problem`, implement the log
 integrand, its gradient, and its Hessian for the output that determines
 the adaptation.
 
+## Reuse a Gaussian transform
+
+For a likelihood and its score at the same parameters, fit the mode
+once. Keep a separate transform for each cluster and each delayed-entry
+contribution. The two integrands must use the same coordinates. They can
+return different numbers of outputs.
+
+``` cpp
+using namespace quadLik::gaussian;
+adaptive_transform fitted(value, workspace);
+if (fitted.status() != adaptation_status::success)
+  throw std::runtime_error("Gaussian adaptation failed");
+
+adaptive_problem objective(value, fitted);
+adaptive_problem derivatives(score, fitted);
+auto likelihood = quadLik::integrate(rule, objective, workspace);
+auto gradient = quadLik::integrate(rule, derivatives, workspace);
+```
+
+The transform owns the mode and factor. Each adapter copies the
+transform and borrows its integrand. Keep the integrand alive through
+integration. The usual constructor `adaptive_problem(value, workspace)`
+still fits the mode with BFGS. You can retrieve its transform with
+`transform()`.
+
+Both constructors that fit the mode use the identity transform on
+failure. Check `status()` to distinguish `optimizer_failure` from
+`invalid_curvature`. A successful fit can also give the identity. To
+accept the fallback, omit the status check above.
+
+For a column vector $x$, the transformed node is $u = \mu + Lx$. If $H$
+is the negative Hessian of the log posterior at the mode,
+$LL^\mathsf{T} = H^{-1}$. Use `mode()`, `lower_factor()` and `log_det()`
+to read $\mu$, $L$ and $\log|\det L|$. References to the mode and factor
+remain valid for the lifetime of the unchanged transform.
+
+To use your own solver, `adaptive_problem::mode_problem` gives the
+negative log posterior and its derivatives, including the standard
+normal prior. Supply the mode and lower triangular factor to skip BFGS.
+
+``` cpp
+adaptive_transform supplied(mu, L);
+supplied.apply(x, n, u, log_weights);
+```
+
+The constructor copies a nonempty `arma::vec` and a matching square
+`arma::mat`. Both must be finite. The diagonal must be positive and the
+entries above it must be zero. Invalid inputs throw
+`std::invalid_argument`.
+
+Supply three disjoint buffers. Store `x` and `u` as column-major
+matrices with `n` rows and `supplied.n_vars()` columns. For each row,
+`apply()` writes the transformed node and one log correction
+$\log|\det L| + (x^\mathsf{T}x - u^\mathsf{T}u)/2$. Add this correction
+to the conditional log likelihood before you choose a common scale for
+the value and score. The rule applies its own quadrature weights. Use
+the original integrand with this approach. Wrapping it in
+`adaptive_problem` would apply the correction twice.
+
+For a scalar density-score Hessian with fixed physical nodes, save
+$s\mu$ and $sL$ at the anchor standard deviation $s$. At a trial
+standard deviation $s_2$, divide both saved quantities by $s_2$ before
+you construct the supplied transform.
+
 ## Use the C++ headers in an R package
 
 With `<quadLik.h>`, you can pass an R list to

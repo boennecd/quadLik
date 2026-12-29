@@ -44,96 +44,109 @@ inline void adaptive_problem::mode_problem::hess(double const *val, double *out)
     out[i + i * n] += 1;
 }
 
-inline adaptive_problem::adaptive_problem
-  (integrand const &problem, simple_mem_stack<double> &mem,
-   double const rel_eps, PSQN::psqn_uint const max_it, double const c1,
-   double const c2, double const gr_tol):
-  problem{problem} {
-    // attempt to find the mode
-    mode_problem my_mode_problem(problem, mem);
-    mu.zeros(n_vars());
-
-    simple_mem_stack<double>::scope scratch(mem);
-    double *bfgs_mem{mem.get(PSQN::bfgs_n_wmem(n_vars()))};
-
-    auto res = PSQN::bfgs
-      (my_mode_problem, mu.memptr(), bfgs_mem, rel_eps, max_it, c1, c2, 0L,
-       gr_tol);
-
-    bool succeeded = res.info == PSQN::info_code::converged;
-    if(succeeded){
-      // we compute the Hessian
-      arma::mat hess(mem.get(2 * n_vars() * n_vars()), n_vars(), n_vars(),
-                     false),
-            hess_inv(hess.end(), n_vars(), n_vars(), false);
-      my_mode_problem.hess(mu.memptr(), hess.memptr());
-
-      if((succeeded = arma::inv_sympd(hess_inv, hess))){
-        succeeded = arma::chol(C, hess_inv);
-
-        sq_C_deter = 1;
-        for(arma::uword i = 0; i < C.n_cols; ++i)
-          sq_C_deter *= C(i, i);
-      }
-    }
-
-    if(!succeeded){
-      // perform the computation with a non-adaptive version
-      mu.zeros(n_vars());
-      C.zeros(n_vars(), n_vars());
-      C.diag() += 1;
-      sq_C_deter = 1;
-    }
-  }
-
-inline void adaptive_problem::eval
-  (double const *points, size_t const n_points, double * __restrict__ outs,
-   simple_mem_stack<double> &mem) const {
-  /// transform the points
-  simple_mem_stack<double>::scope scratch(mem);
-  double * const __restrict__
-    points_trans{mem.get(n_vars() * n_points + n_points)};
-  double * const __restrict__ fac{points_trans + n_vars() * n_points};
-
-  // do the matrix product points.C
-  std::copy(points, points + n_points * n_vars(), points_trans);
-  {
-    int const m = n_points, n = n_vars();
-    constexpr double const alpha{1};
-    constexpr char const c_R{'R'}, c_U{'U'}, c_N{'N'};
-    quadLik::detail::triangular_multiply
-      (&c_R, &c_U, &c_N, &c_N, &m, &n, &alpha, C.memptr(), &n,
-       points_trans, &m);
-  }
-
-  // add the mode
+inline bool adaptive_transform::valid_factor() const {
+  if(!L.is_finite() || !L.is_trimatl()) return false;
   for(size_t j = 0; j < n_vars(); ++j)
-    std::for_each
-      (points_trans + j * n_points, points_trans + (j + 1) * n_points,
-       [&](double &lhs){ lhs += mu[j]; });
+    if(L(j,j) <= 0.) return false;
+  return true;
+}
 
-  // evaluate the inner part
+inline adaptive_transform::adaptive_transform(arma::vec const &mode, arma::mat const &lower_factor):
+  mu(mode), L(lower_factor) {
+  if(!n_vars() || n_vars() > std::numeric_limits<int>::max() || !mu.is_finite() ||
+     L.n_rows != n_vars() || L.n_cols != n_vars() || !valid_factor())
+    throw std::invalid_argument("Supply a finite mode and matching lower triangular factor with positive diagonal");
+  for(size_t j = 0; j < n_vars(); ++j)
+    log_jacobian += std::log(L(j,j));
+}
 
-  simple_mem_stack<double>::scope callback_memory(mem);
-  problem.eval(points_trans, n_points, outs, mem);
+inline adaptive_transform::adaptive_transform(
+    integrand const &problem, simple_mem_stack<double> &mem,
+    double rel_eps, PSQN::psqn_uint max_it, double c1, double c2, double gr_tol) {
+  size_t const d = problem.n_vars();
+  if(!d || d > std::numeric_limits<int>::max() ||
+     d > std::vector<double>().max_size() / (2*d))
+    throw std::invalid_argument("Invalid dimension for Gaussian adaptation");
 
-  // add the additional weight
-  std::fill(fac, fac + n_points, 0);
-  for(size_t j = 0; j < n_vars(); ++j){
-    size_t const offset{j * n_points};
-    for(size_t i = 0; i < n_points; ++i)
-      fac[i] +=
-        points[i + offset] * points[i + offset]
-        - points_trans[i + offset] * points_trans[i + offset];
+  simple_mem_stack<double>::scope scratch(mem);
+  adaptive_problem::mode_problem objective(problem, mem);
+  mu.zeros(d);
+  auto const fit = PSQN::bfgs(objective, mu.memptr(), mem.get(PSQN::bfgs_n_wmem(d)),
+                              rel_eps, max_it, c1, c2, 0L, gr_tol);
+  if(fit.info != PSQN::info_code::converged || !std::isfinite(fit.value) || !mu.is_finite())
+    state = adaptation_status::optimizer_failure;
+  else {
+    arma::mat H(mem.get(2*d*d), d, d, false), inverse(H.end(), d, d, false);
+    objective.hess(mu.memptr(), H.memptr());
+    if(H.is_finite() && H.is_symmetric(1e-12) && arma::inv_sympd(inverse, H) &&
+       inverse.is_finite() && arma::chol(L, inverse, "lower") && valid_factor()) {
+      for(size_t j = 0; j < d; ++j)
+        log_jacobian += std::log(L(j,j));
+      return;
+    }
+    state = adaptation_status::invalid_curvature;
+  }
+  mu.zeros();
+  L.eye(d, d);
+}
+
+inline void adaptive_transform::apply(double const *x, size_t n, double *u,
+                                      double *log_weights) const {
+  if(!n) return;
+  if(!x || !u || !log_weights || n > std::numeric_limits<int>::max() ||
+     n > std::vector<double>().max_size() / n_vars())
+    throw std::invalid_argument("Invalid Gaussian transform batch");
+
+  if(n_vars() == 1) {
+    for(size_t i = 0; i < n; ++i) {
+      u[i] = mu[0] + L[0]*x[i];
+      log_weights[i] = log_jacobian + .5*(x[i]*x[i] - u[i]*u[i]);
+    }
+    return;
   }
 
-  std::for_each
-    (fac, fac + n_points,
-     [&](double &res) { res = std::exp(res / 2) * sq_C_deter; });
+  // With one node per row, multiply X on the right by L'.
+  std::copy_n(x, n*n_vars(), u);
+  int const rows = n, cols = n_vars();
+  constexpr double one = 1.;
+  constexpr char right = 'R', lower = 'L', transpose = 'T', nonunit = 'N';
+  quadLik::detail::triangular_multiply(
+    &right, &lower, &transpose, &nonunit, &rows, &cols, &one, L.memptr(), &cols, u, &rows);
 
+  std::fill_n(log_weights, n, log_jacobian);
+  for(size_t j = 0; j < n_vars(); ++j)
+    for(size_t i = 0; i < n; ++i) {
+      size_t const k = i + n*j;
+      u[k] += mu[j];
+      log_weights[i] += .5*(x[k]*x[k] - u[k]*u[k]);
+    }
+}
+
+inline adaptive_problem::adaptive_problem(
+    integrand const &problem, simple_mem_stack<double> &mem,
+    double rel_eps, PSQN::psqn_uint max_it, double c1, double c2, double gr_tol):
+  problem(problem), mapping(problem, mem, rel_eps, max_it, c1, c2, gr_tol) {}
+
+inline adaptive_problem::adaptive_problem(integrand const &problem, adaptive_transform const &transform):
+  problem(problem), mapping(transform) {
+  if(problem.n_vars() != mapping.n_vars())
+    throw std::invalid_argument("Gaussian transform dimension differs from the problem");
+}
+
+inline void adaptive_problem::eval(double const *points, size_t n, double * __restrict__ outs,
+                                   simple_mem_stack<double> &mem) const {
+  simple_mem_stack<double>::scope scratch(mem);
+  double *u = mem.get(n*(n_vars()+1)), *weights = u + n*n_vars();
+  mapping.apply(points, n, u, weights);
+  {
+    simple_mem_stack<double>::scope callback_memory(mem);
+    problem.eval(u, n, outs, mem);
+  }
+  for(size_t i = 0; i < n; ++i)
+    weights[i] = std::exp(weights[i]);
   for(size_t j = 0; j < n_out(); ++j)
-    for(size_t i = 0; i < n_points; ++i)
-      outs[i + j * n_points] *= fac[i];
+    for(size_t i = 0; i < n; ++i)
+      outs[i+j*n] *= weights[i];
 }
 
 inline void adaptive_problem::post_process

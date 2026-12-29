@@ -9,38 +9,54 @@
 
 namespace quadLik::gaussian {
 
-/**
- * Takes the integral
- *
- *   int phi(x)g(x)dx
- *
- * and makes is adaptive by working with
- *
- *   int phi(x, mu, Psi)phi(x, mu, Psi)^(-1)phi(x)g(x)dx
- *
- * where mu is the mode of the log of the integrand and Psi is the inverse of
- * the negative Hessian of the log of the integrand. This is then transformed to
- *
- *   |Psi|^(1/2)int phi(x)[phi(x)^(-1)phi(mu + C.x)g(mu + C.x)]dx
- *                        |-----------------------------------|
- *                                        h(x)
- *
- * where C.C^T = Psi is the Cholesky decomposition of Psi.
- */
-class adaptive_problem final : public integrand  {
-  integrand const &problem;
-  size_t const v_n_vars{problem.n_vars()},
-               v_n_out{problem.n_out()};
+enum class adaptation_status { success, optimizer_failure, invalid_curvature };
 
-  /**
-   * the Cholesky decomposition of the -H^(-1) where H is the Hessian at the
-   * mode
-   */
-  arma::mat C;
-  /// the mode
+/**
+ * Own the change of variables u = mu + L x for standard normal x.
+ * The lower triangular L satisfies L L' = inverse(H), where H is the
+ * negative log posterior Hessian at the mode. No integrand, workspace
+ * or output count is retained. Share a const transform across workers.
+ */
+class adaptive_transform {
   arma::vec mu;
-  /// the square root of the determinant of C^T.C
-  double sq_C_deter;
+  arma::mat L;
+  double log_jacobian = 0;
+  adaptation_status state = adaptation_status::success;
+
+  bool valid_factor() const;
+
+public:
+  /// Fit with BFGS. On failure, use the identity and report the reason.
+  adaptive_transform(
+    integrand const &problem, simple_mem_stack<double> &mem,
+    double rel_eps = 1e-6, PSQN::psqn_uint max_it = 1000L,
+    double c1 = .0001, double c2 = .9, double gr_tol = -1);
+
+  /// Copy a finite mode and lower triangular factor with positive diagonal.
+  /// Invalid inputs throw std::invalid_argument. This path does not fit a mode.
+  adaptive_transform(arma::vec const &mode, arma::mat const &lower_factor);
+
+  size_t n_vars() const { return mu.n_elem; }
+  arma::vec const &mode() const { return mu; }
+  arma::mat const &lower_factor() const { return L; }
+  double log_det() const { return log_jacobian; }
+  adaptation_status status() const { return state; }
+
+  /// x and u are column-major n by n_vars() matrices with one node per row.
+  /// Write log|det L| + (x'x - u'u)/2 per node to log_weights[n].
+  /// Supply three disjoint buffers. No quadrature weights are included.
+  void apply(double const *x, size_t n, double *u, double *log_weights) const;
+};
+
+/**
+ * Borrow the integrand and own the transform. Multiply every output of
+ * eval() by the Jacobian and normal density ratio. For log-scale evaluation,
+ * use adaptive_transform::apply() directly instead.
+ */
+class adaptive_problem final : public integrand {
+  integrand const &problem;
+  size_t const v_n_out{problem.n_out()};
+  adaptive_transform mapping;
 
 public:
   /// class used to find the mode
@@ -65,7 +81,11 @@ public:
      double const rel_eps = 1e-6, PSQN::psqn_uint const max_it = 1000L,
      double const c1 = .0001, double const c2 = .9, double const gr_tol = -1);
 
-  size_t n_vars() const { return v_n_vars; }
+  /// Reuse a transform with any output count and the same input dimension.
+  adaptive_problem(integrand const &problem, adaptive_transform const &transform);
+
+  adaptive_transform const &transform() const { return mapping; }
+  size_t n_vars() const { return mapping.n_vars(); }
   size_t n_out() const { return v_n_out; }
 
   void eval

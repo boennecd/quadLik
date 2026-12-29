@@ -1102,6 +1102,63 @@ implement the log integrand, its gradient, and its Hessian for the
 output that determines the adaptation.</p>
 </div>
 </div>
+<div id="reuse-a-gaussian-transform" class="section level2">
+<h2>Reuse a Gaussian transform</h2>
+<p>For a likelihood and its score at the same parameters, fit the mode
+once. Keep a separate transform for each cluster and each delayed-entry
+contribution. The two integrands must use the same coordinates. They can
+return different numbers of outputs.</p>
+<div class="sourceCode" id="cb38"><pre class="sourceCode cpp"><code class="sourceCode cpp"><span id="cb38-1"><a href="#cb38-1" tabindex="-1"></a><span class="kw">using</span> <span class="kw">namespace</span> quadLik<span class="op">::</span>gaussian<span class="op">;</span></span>
+<span id="cb38-2"><a href="#cb38-2" tabindex="-1"></a>adaptive_transform fitted<span class="op">(</span>value<span class="op">,</span> workspace<span class="op">);</span></span>
+<span id="cb38-3"><a href="#cb38-3" tabindex="-1"></a><span class="cf">if</span> <span class="op">(</span>fitted<span class="op">.</span>status<span class="op">()</span> <span class="op">!=</span> adaptation_status<span class="op">::</span>success<span class="op">)</span></span>
+<span id="cb38-4"><a href="#cb38-4" tabindex="-1"></a>  <span class="cf">throw</span> <span class="bu">std::</span>runtime_error<span class="op">(</span><span class="st">&quot;Gaussian adaptation failed&quot;</span><span class="op">);</span></span>
+<span id="cb38-5"><a href="#cb38-5" tabindex="-1"></a></span>
+<span id="cb38-6"><a href="#cb38-6" tabindex="-1"></a>adaptive_problem objective<span class="op">(</span>value<span class="op">,</span> fitted<span class="op">);</span></span>
+<span id="cb38-7"><a href="#cb38-7" tabindex="-1"></a>adaptive_problem derivatives<span class="op">(</span>score<span class="op">,</span> fitted<span class="op">);</span></span>
+<span id="cb38-8"><a href="#cb38-8" tabindex="-1"></a><span class="kw">auto</span> likelihood <span class="op">=</span> quadLik<span class="op">::</span>integrate<span class="op">(</span>rule<span class="op">,</span> objective<span class="op">,</span> workspace<span class="op">);</span></span>
+<span id="cb38-9"><a href="#cb38-9" tabindex="-1"></a><span class="kw">auto</span> gradient <span class="op">=</span> quadLik<span class="op">::</span>integrate<span class="op">(</span>rule<span class="op">,</span> derivatives<span class="op">,</span> workspace<span class="op">);</span></span></code></pre></div>
+<p>The transform owns the mode and factor. Each adapter copies the
+transform and borrows its integrand. Keep the integrand alive through
+integration. The usual constructor
+<code>adaptive_problem(value, workspace)</code> still fits the mode with
+BFGS. You can retrieve its transform with <code>transform()</code>.</p>
+<p>Both constructors that fit the mode use the identity transform on
+failure. Check <code>status()</code> to distinguish
+<code>optimizer_failure</code> from <code>invalid_curvature</code>. A
+successful fit can also give the identity. To accept the fallback, omit
+the status check above.</p>
+<p>For a column vector <span class="math inline">\(x\)</span>, the
+transformed node is <span class="math inline">\(u = \mu + Lx\)</span>.
+If <span class="math inline">\(H\)</span> is the negative Hessian of the
+log posterior at the mode, <span class="math inline">\(LL^\mathsf{T} =
+H^{-1}\)</span>. Use <code>mode()</code>, <code>lower_factor()</code>
+and <code>log_det()</code> to read <span class="math inline">\(\mu\)</span>, <span class="math inline">\(L\)</span> and <span class="math inline">\(\log|\det L|\)</span>. References to the mode and
+factor remain valid for the lifetime of the unchanged transform.</p>
+<p>To use your own solver, <code>adaptive_problem::mode_problem</code>
+gives the negative log posterior and its derivatives, including the
+standard normal prior. Supply the mode and lower triangular factor to
+skip BFGS.</p>
+<div class="sourceCode" id="cb39"><pre class="sourceCode cpp"><code class="sourceCode cpp"><span id="cb39-1"><a href="#cb39-1" tabindex="-1"></a>adaptive_transform supplied<span class="op">(</span>mu<span class="op">,</span> L<span class="op">);</span></span>
+<span id="cb39-2"><a href="#cb39-2" tabindex="-1"></a>supplied<span class="op">.</span>apply<span class="op">(</span>x<span class="op">,</span> n<span class="op">,</span> u<span class="op">,</span> log_weights<span class="op">);</span></span></code></pre></div>
+<p>The constructor copies a nonempty <code>arma::vec</code> and a
+matching square <code>arma::mat</code>. Both must be finite. The
+diagonal must be positive and the entries above it must be zero. Invalid
+inputs throw <code>std::invalid_argument</code>.</p>
+<p>Supply three disjoint buffers. Store <code>x</code> and
+<code>u</code> as column-major matrices with <code>n</code> rows and
+<code>supplied.n_vars()</code> columns. For each row,
+<code>apply()</code> writes the transformed node and one log correction
+<span class="math inline">\(\log|\det L| + (x^\mathsf{T}x -
+u^\mathsf{T}u)/2\)</span>. Add this correction to the conditional log
+likelihood before you choose a common scale for the value and score. The
+rule applies its own quadrature weights. Use the original integrand with
+this approach. Wrapping it in <code>adaptive_problem</code> would apply
+the correction twice.</p>
+<p>For a scalar density-score Hessian with fixed physical nodes, save
+<span class="math inline">\(s\mu\)</span> and <span class="math inline">\(sL\)</span> at the anchor standard deviation <span class="math inline">\(s\)</span>. At a trial standard deviation <span class="math inline">\(s_2\)</span>, divide both saved quantities by
+<span class="math inline">\(s_2\)</span> before you construct the
+supplied transform.</p>
+</div>
 <div id="use-the-c-headers-in-an-r-package" class="section level2">
 <h2>Use the C++ headers in an R package</h2>
 <p>With <code>&lt;quadLik.h&gt;</code>, you can pass an R list to
@@ -1121,15 +1178,15 @@ compiler flags and libraries.</p>
 <p>Add these lines to <code>NAMESPACE</code>. Replace
 <code>yourPackage</code> with the package name in
 <code>DESCRIPTION</code>.</p>
-<div class="sourceCode" id="cb40"><pre class="sourceCode r"><code class="sourceCode r"><span id="cb40-1"><a href="#cb40-1" tabindex="-1"></a><span class="fu">useDynLib</span>(yourPackage, <span class="at">.registration =</span> <span class="cn">TRUE</span>)</span>
-<span id="cb40-2"><a href="#cb40-2" tabindex="-1"></a><span class="fu">importFrom</span>(Rcpp, sourceCpp)</span></code></pre></div>
+<div class="sourceCode" id="cb42"><pre class="sourceCode r"><code class="sourceCode r"><span id="cb42-1"><a href="#cb42-1" tabindex="-1"></a><span class="fu">useDynLib</span>(yourPackage, <span class="at">.registration =</span> <span class="cn">TRUE</span>)</span>
+<span id="cb42-2"><a href="#cb42-2" tabindex="-1"></a><span class="fu">importFrom</span>(Rcpp, sourceCpp)</span></code></pre></div>
 <p>Run <code>Rcpp::compileAttributes()</code> from the package root to
 generate the R and C++ bindings. To make the examples available to users
 of your package, add the exports for the functions you included.</p>
-<div class="sourceCode" id="cb41"><pre class="sourceCode r"><code class="sourceCode r"><span id="cb41-1"><a href="#cb41-1" tabindex="-1"></a><span class="fu">export</span>(poisson_likelihood)</span>
-<span id="cb41-2"><a href="#cb41-2" tabindex="-1"></a><span class="fu">export</span>(check_poisson_derivatives)</span>
-<span id="cb41-3"><a href="#cb41-3" tabindex="-1"></a><span class="fu">export</span>(check_likelihood)</span>
-<span id="cb41-4"><a href="#cb41-4" tabindex="-1"></a><span class="fu">export</span>(second_moment)</span></code></pre></div>
+<div class="sourceCode" id="cb43"><pre class="sourceCode r"><code class="sourceCode r"><span id="cb43-1"><a href="#cb43-1" tabindex="-1"></a><span class="fu">export</span>(poisson_likelihood)</span>
+<span id="cb43-2"><a href="#cb43-2" tabindex="-1"></a><span class="fu">export</span>(check_poisson_derivatives)</span>
+<span id="cb43-3"><a href="#cb43-3" tabindex="-1"></a><span class="fu">export</span>(check_likelihood)</span>
+<span id="cb43-4"><a href="#cb43-4" tabindex="-1"></a><span class="fu">export</span>(second_moment)</span></code></pre></div>
 <p>If you use roxygen2, add the namespace directives and exports in
 roxygen comments and regenerate <code>NAMESPACE</code>. Install the
 package to call the exported functions from R.</p>
@@ -1147,8 +1204,8 @@ Install Armadillo and BLAS. Set <code>PSQN_INCLUDE</code> to the
 <code>PSQN_W_LAPACK</code> undefined. From the <code>quadLik</code>
 directory in a repository checkout, compile and run the <a href="https://github.com/boennecd/quadLik/blob/main/quadLik/tools/standalone.cpp">standalone
 example</a>.</p>
-<div class="sourceCode" id="cb42"><pre class="sourceCode sh"><code class="sourceCode bash"><span id="cb42-1"><a href="#cb42-1" tabindex="-1"></a><span class="ex">g++</span> <span class="at">-std</span><span class="op">=</span>c++17 <span class="at">-Iinst</span>/include <span class="at">-I</span><span class="st">&quot;</span><span class="va">$PSQN_INCLUDE</span><span class="st">&quot;</span> tools/standalone.cpp <span class="at">-larmadillo</span> <span class="at">-lblas</span> <span class="at">-o</span> standalone</span>
-<span id="cb42-2"><a href="#cb42-2" tabindex="-1"></a><span class="ex">./standalone</span></span></code></pre></div>
+<div class="sourceCode" id="cb44"><pre class="sourceCode sh"><code class="sourceCode bash"><span id="cb44-1"><a href="#cb44-1" tabindex="-1"></a><span class="ex">g++</span> <span class="at">-std</span><span class="op">=</span>c++17 <span class="at">-Iinst</span>/include <span class="at">-I</span><span class="st">&quot;</span><span class="va">$PSQN_INCLUDE</span><span class="st">&quot;</span> tools/standalone.cpp <span class="at">-larmadillo</span> <span class="at">-lblas</span> <span class="at">-o</span> standalone</span>
+<span id="cb44-2"><a href="#cb44-2" tabindex="-1"></a><span class="ex">./standalone</span></span></code></pre></div>
 </div>
 <div id="choose-the-integration-measure" class="section level2">
 <h2>Choose the integration measure</h2>
@@ -1178,12 +1235,12 @@ the Hessian layout explicitly. The product then includes the mixed
 derivatives between factors. To estimate the covariance matrix
 <code>S</code>, pass the same layout to <code>rescale_problem</code> and
 the product.</p>
-<div class="sourceCode" id="cb43"><pre class="sourceCode cpp"><code class="sourceCode cpp"><span id="cb43-1"><a href="#cb43-1" tabindex="-1"></a><span class="kw">using</span> <span class="kw">namespace</span> quadLik<span class="op">::</span>gaussian<span class="op">;</span></span>
-<span id="cb43-2"><a href="#cb43-2" tabindex="-1"></a><span class="kw">constexpr</span> <span class="kw">auto</span> layout <span class="op">=</span> quadLik<span class="op">::</span>likelihood_outputs<span class="op">::</span>value_gradient_hessian<span class="op">;</span></span>
-<span id="cb43-3"><a href="#cb43-3" tabindex="-1"></a>quadLik<span class="op">::</span>integrands<span class="op">::</span>likelihood_product cluster<span class="op">({&amp;</span>first<span class="op">,</span> <span class="op">&amp;</span>second<span class="op">},</span> layout<span class="op">);</span></span>
-<span id="cb43-4"><a href="#cb43-4" tabindex="-1"></a>rescale_problem model<span class="op">(</span>S<span class="op">,</span> cluster<span class="op">,</span> layout<span class="op">);</span></span>
-<span id="cb43-5"><a href="#cb43-5" tabindex="-1"></a><span class="kw">auto</span> result <span class="op">=</span> quadLik<span class="op">::</span>log_likelihood<span class="op">(</span>hermite<span class="op">{</span>order<span class="op">},</span> model<span class="op">,</span> workspace<span class="op">,</span></span>
-<span id="cb43-6"><a href="#cb43-6" tabindex="-1"></a>                                      model<span class="op">.</span>n_parameters<span class="op">());</span></span></code></pre></div>
+<div class="sourceCode" id="cb45"><pre class="sourceCode cpp"><code class="sourceCode cpp"><span id="cb45-1"><a href="#cb45-1" tabindex="-1"></a><span class="kw">using</span> <span class="kw">namespace</span> quadLik<span class="op">::</span>gaussian<span class="op">;</span></span>
+<span id="cb45-2"><a href="#cb45-2" tabindex="-1"></a><span class="kw">constexpr</span> <span class="kw">auto</span> layout <span class="op">=</span> quadLik<span class="op">::</span>likelihood_outputs<span class="op">::</span>value_gradient_hessian<span class="op">;</span></span>
+<span id="cb45-3"><a href="#cb45-3" tabindex="-1"></a>quadLik<span class="op">::</span>integrands<span class="op">::</span>likelihood_product cluster<span class="op">({&amp;</span>first<span class="op">,</span> <span class="op">&amp;</span>second<span class="op">},</span> layout<span class="op">);</span></span>
+<span id="cb45-4"><a href="#cb45-4" tabindex="-1"></a>rescale_problem model<span class="op">(</span>S<span class="op">,</span> cluster<span class="op">,</span> layout<span class="op">);</span></span>
+<span id="cb45-5"><a href="#cb45-5" tabindex="-1"></a><span class="kw">auto</span> result <span class="op">=</span> quadLik<span class="op">::</span>log_likelihood<span class="op">(</span>hermite<span class="op">{</span>order<span class="op">},</span> model<span class="op">,</span> workspace<span class="op">,</span></span>
+<span id="cb45-6"><a href="#cb45-6" tabindex="-1"></a>                                      model<span class="op">.</span>n_parameters<span class="op">());</span></span></code></pre></div>
 <p>The parameter order is the first factor, the second factor and then
 the lower triangle of <code>S</code>, including the diagonal, in column
 order. Each off-diagonal derivative accounts for both symmetric entries.

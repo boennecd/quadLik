@@ -1,10 +1,12 @@
 #include <RcppArmadillo.h>
 #include <quadLik/gaussian/hermite.h>
+#include <quadLik/gaussian/genz-keister.h>
 #include <quadLik/gaussian/transform.h>
 #include <quadLik/quadrature.h>
 #include <quadLik/gaussian/derivative-check.h>
 #include <testthat.h>
 #include <quadLik/integrand-mixed-mult-logit-term.h>
+#include <thread>
 
 using namespace quadLik;
 
@@ -168,5 +170,204 @@ context("Downstream integration rules") {
     auto const result = quadLik::integrate(downstream::point_rule{3.}, f, mem);
     expect_true(result[0] == 3.);
     expect_true(*sentinel == 7.);
+  }
+}
+
+namespace {
+// log g(u) = -(a - sum(u))^2 / 2. The posterior precision is I + 11'.
+struct gaussian_kernel final : integrand {
+  size_t d;
+  double a;
+  bool score;
+  mutable size_t gradient_calls = 0;
+  gaussian_kernel(size_t d, double a, bool score): d(d), a(a), score(score) {}
+  size_t n_vars() const override { return d; }
+  size_t n_out() const override { return score ? 2 : 1; }
+  void eval(double const *x, size_t n, double *out, simple_mem_stack<double> &mem) const override {
+    // A legacy callback may rewind its workspace before asking for scratch.
+    mem.reset_to_mark();
+    simple_mem_stack<double>::scope scratch(mem);
+    auto r = mem.get(n);
+    for(size_t i = 0; i < n; ++i) {
+      r[i] = -a;
+      for(size_t j = 0; j < d; ++j) r[i] += x[i+j*n];
+      out[i] = std::exp(-.5*r[i]*r[i]);
+      if(score) out[i+n] = r[i]*out[i];
+    }
+  }
+  double log_integrand(double const *x, simple_mem_stack<double> &) const override {
+    double const r = std::accumulate(x, x+d, -a);
+    return -.5*r*r;
+  }
+  double log_integrand_grad(double const *x, double *g, simple_mem_stack<double> &mem) const override {
+    ++gradient_calls;
+    std::fill_n(g, d, -std::accumulate(x, x+d, -a));
+    return log_integrand(x, mem);
+  }
+  void log_integrand_hess(double const *, double *H, simple_mem_stack<double> &) const override {
+    std::fill_n(H, d*d, -1.);
+  }
+};
+}
+
+context("Reusable Gaussian transforms") {
+  using namespace quadLik::gaussian;
+
+  test_that("the supplied lower factor maps columns and owns its inputs") {
+    arma::vec center{1., -2.};
+    arma::mat L{{2., 0.}, {.5, 3.}};
+    adaptive_transform const map(center, L);
+    center.zeros();
+    L.eye();
+    expect_true(map.n_vars() == 2);
+    expect_true(map.status() == adaptation_status::success);
+    expect_true(std::abs(map.log_det() - std::log(6.)) < 1e-14);
+
+    double const x[]{1., -2., 0., 3., 1., -1.};
+    double u[6], correction[3];
+    map.apply(x, 3, u, correction);
+    for(size_t i = 0; i < 3; ++i) {
+      double const a = 1 + 2*x[i], b = -2 + .5*x[i] + 3*x[i+3];
+      expect_true(u[i] == a);
+      expect_true(u[i+3] == b);
+      double const log_ratio = std::log(6.) + .5*(x[i]*x[i] + x[i+3]*x[i+3] - a*a - b*b);
+      expect_true(std::abs(correction[i] - log_ratio) < 1e-14);
+    }
+  }
+
+  test_that("the log determinant stays finite when the determinant underflows") {
+    arma::vec const center{0., 0.};
+    arma::mat const L{{1e-200, 0.}, {0., 1e-200}};
+    adaptive_transform const map(center, L);
+    double u[2], correction;
+    map.apply(center.memptr(), 1, u, &correction);
+    expect_true(std::abs(correction - 2*std::log(1e-200)) < 1e-12);
+  }
+
+  test_that("invalid supplied transforms fail before quadrature") {
+    double const nan = std::numeric_limits<double>::quiet_NaN();
+    arma::vec const center{0., 0.};
+    arma::mat const eye = arma::eye<arma::mat>(2,2);
+    auto invalid = [](arma::vec const &m, arma::mat const &L) {
+      CATCH_REQUIRE_THROWS_AS(adaptive_transform(m, L), std::invalid_argument);
+    };
+    invalid(arma::vec(), arma::mat());
+    invalid(center, arma::mat(1,2));
+    invalid(center, arma::mat(2,1));
+    invalid({nan, 0.}, eye);
+    invalid(center, {{1., 0.}, {nan, 1.}});
+    invalid(center, {{1., .01}, {0., 1.}});
+    invalid(center, {{0., 0.}, {0., 1.}});
+    invalid(center, {{1., 0.}, {0., -1.}});
+    gaussian_kernel f(1, 0., false);
+    adaptive_transform const map(center, eye);
+    CATCH_REQUIRE_THROWS_AS(adaptive_problem(f, map), std::invalid_argument);
+    simple_mem_stack<double> mem;
+    gaussian_kernel empty(0, 0., false);
+    CATCH_REQUIRE_THROWS_AS(adaptive_transform(empty, mem), std::invalid_argument);
+  }
+
+  test_that("identity can mean success or either fallback") {
+    struct constant final : integrand {
+      double curvature = 0.;
+      size_t n_vars() const override { return 1; }
+      size_t n_out() const override { return 1; }
+      void eval(double const *, size_t n, double *out, simple_mem_stack<double> &) const override {
+        std::fill_n(out, n, 1.);
+      }
+      double log_integrand(double const *, simple_mem_stack<double> &) const override { return 0.; }
+      double log_integrand_grad(double const *, double *g, simple_mem_stack<double> &) const override {
+        *g = 0.;
+        return 0.;
+      }
+      void log_integrand_hess(double const *, double *H, simple_mem_stack<double> &) const override {
+        *H = curvature;
+      }
+    } f;
+    simple_mem_stack<double> mem;
+    auto check = [&](adaptive_problem const &problem, adaptation_status expected) {
+      auto const &map = problem.transform();
+      expect_true(map.status() == expected);
+      expect_true(map.mode()[0] == 0.);
+      expect_true(map.lower_factor()[0] == 1.);
+      expect_true(map.log_det() == 0.);
+      expect_true(std::abs(integrate(hermite{5}, problem, mem)[0] - 1.) < 1e-14);
+    };
+    check(adaptive_problem(f, mem), adaptation_status::success);
+    check(adaptive_problem(f, mem, 1e-6, 0), adaptation_status::optimizer_failure);
+    f.curvature = 1.;
+    check(adaptive_problem(f, mem), adaptation_status::invalid_curvature);
+    f.curvature = std::numeric_limits<double>::infinity();
+    check(adaptive_problem(f, mem), adaptation_status::invalid_curvature);
+  }
+
+  test_that("one fit serves both rules, different output counts and independent workers") {
+    simple_mem_stack<double> mem;
+    for(size_t d : {1, 2}) {
+      double const a = 1.5;
+      gaussian_kernel value(d, a, false), score(d, a, true);
+      adaptive_transform const fitted(value, mem);
+      size_t const calls = value.gradient_calls;
+      expect_true(calls > 0);
+      expect_true(fitted.status() == adaptation_status::success);
+      arma::mat const covariance = fitted.lower_factor()*fitted.lower_factor().t();
+      for(size_t i = 0; i < d; ++i) {
+        expect_true(std::abs(fitted.mode()[i] - a/(1+d)) < 1e-10);
+        for(size_t j = 0; j < d; ++j)
+          expect_true(std::abs(covariance(i,j) - ((i == j) - 1./(1+d))) < 1e-14);
+      }
+
+      adaptive_transform const restored(fitted.mode(), fitted.lower_factor());
+      adaptive_problem const one(value, fitted), both(score, restored);
+      auto const gh = hermite_rule(5);
+      auto const gk = make_genz_keister_grid(d, 5, 2);
+      double const expected = std::exp(-.5*a*a/(1+d))/std::sqrt(1+d);
+      double other[2], result[2];
+      std::thread worker([&] {
+        simple_mem_stack<double> local;
+        integrate(other, gk, both, local);
+      });
+      integrate(result, gh, both, mem, 5);
+      worker.join();
+      for(auto out : {other, result}) {
+        expect_true(std::abs(out[0] - expected) < 1e-13);
+        expect_true(std::abs(out[1] + expected*a/(1+d)) < 1e-13);
+      }
+      expect_true(std::abs(integrate(gh, one, mem)[0] - expected) < 1e-13);
+      expect_true(value.gradient_calls == calls);
+      expect_true(score.gradient_calls == 0);
+    }
+  }
+
+  test_that("log corrections keep the physical nodes fixed for a density-score Hessian") {
+    // At s = 1, g(b) = exp(-1000 - (b-1)^2/2), b = s*u, gives a
+    // N(1/2, 1/2) posterior. GH3 integrates its first four moments exactly.
+    auto const rule = hermite_rule(3);
+    auto score = [&](double log_sd) {
+      double const s = std::exp(log_sd);
+      arma::mat L(1,1);
+      L[0] = std::sqrt(.5)/s;
+      adaptive_transform const map(arma::vec{.5/s}, L);
+      double u[3], log_value[3];
+      map.apply(rule.nodes, 3, u, log_value);
+      for(size_t i = 0; i < 3; ++i) {
+        double const b = s*u[i], r = b - 1.;
+        expect_true(std::abs(b - (.5 + std::sqrt(.5)*rule.nodes[i])) < 1e-14);
+        log_value[i] += -1000 - .5*r*r;
+      }
+      double const peak = *std::max_element(log_value, log_value+3);
+      double mass = 0., derivative = 0.;
+      for(size_t i = 0; i < 3; ++i) {
+        double const w = rule.weights[i]*std::exp(log_value[i] - peak);
+        mass += w;
+        derivative += w*(u[i]*u[i] - 1.);
+      }
+      return derivative/mass;
+    };
+    // For t = log(s), the score is E[u^2 - 1] and its derivative is
+    // Var(u^2) - 2 E[u^2] = -1/2 at t = 0.
+    expect_true(std::abs(score(0.) + .25) < 1e-12);
+    double const h = 1e-5, hessian = (score(h) - score(-h))/(2*h);
+    expect_true(std::abs(hessian + .5) < 1e-8);
   }
 }

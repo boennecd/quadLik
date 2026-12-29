@@ -151,6 +151,14 @@ effects u, or the reduced variables v if you changed coordinates. These
 derivatives help locate the mode and scale the quadrature nodes.
 The derivatives in `eval()` are with respect to the model parameters.
 
+For repeated calls at the same parameters, prepare one
+`quadLik::gaussian::adaptive_transform map(model, workspace)` per contribution.
+Use `adaptive_problem(other_model, map)` for a different output count in
+the same coordinates. Check `map.status()` if you need to detect a fallback
+to fixed nodes. To scale in log space, call `map.apply(x, n, u, log_weights)`
+inside `eval()`. Add each log correction before scaling. In this case,
+integrate the model directly to avoid a second correction.
+
 ## Keep the model and workspace valid
 
 `likelihood_product` stores pointers to its factors. `rescale_problem` and
