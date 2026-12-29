@@ -100,7 +100,9 @@ For fixed quadrature, implement `n_vars()`, `n_out()` and `eval()`.
   Use `genz_keister{level}` for a single call or `genz_keister_cached{level}`
   for repeated calls in `quadLik::gaussian`. Warm the cache before timing
   repeated calls. Levels range from 1 to 16.
-  You can adapt either grid. Signed weights can give nonpositive likelihoods.
+  You can adapt either grid. Signed weights can give nonpositive likelihoods,
+  negative variances or probabilities outside [0, 1]. Check the bounds that
+  apply to your result.
 
 Compare rules at the same accuracy. Refine the order or level until each
 requested output stabilizes. For a sign-changing integrand, use a fixed rule
