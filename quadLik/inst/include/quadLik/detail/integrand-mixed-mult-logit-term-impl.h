@@ -17,41 +17,72 @@ mixed_mult_logit_term<comp_grad>::mixed_mult_logit_term
         ("which_category has entries with i > eta.n_rows");
 }
 
-// Include the reference category (predictor zero) in the maximum.
-// Subtract it before taking the difference with the log denominator.
+// Center the offsets before adding the random effects. Otherwise a shared
+// offset such as 1e20 can round away the entire difference between nodes.
+// Center again at each node, including the reference category in both steps.
 template<bool comp_grad>
-double mixed_mult_logit_term<comp_grad>::observation(
-    size_t k, double const *point, size_t stride, double *prob) const {
+void mixed_mult_logit_term<comp_grad>::observation(
+    size_t k, double const *points, size_t n, double *value, double *prob,
+    double *maximum, double *sum, bool normalize) const {
   auto const offsets = eta.colptr(k);
-  double maximum = 0.;
+  double center = 0.;
+  for(size_t i = 0; i < n_vars(); ++i) center = std::max(center, offsets[i]);
+  std::fill_n(maximum, n, -center);
   for(size_t i = 0; i < n_vars(); ++i) {
-    prob[i] = offsets[i] + point[i*stride];
-    maximum = std::max(maximum, prob[i]);
+    double const offset = offsets[i] - center;
+    auto lp = prob + i*n;
+    for(size_t j = 0; j < n; ++j) {
+      lp[j] = offset + points[j+i*n];
+      maximum[j] = std::max(maximum[j], lp[j]);
+    }
   }
   auto const y = which_category[k];
-  double const numerator = (y ? prob[y-1] : 0.) - maximum;
-  double sum = std::exp(-maximum);
-  for(size_t i = 0; i < n_vars(); ++i) {
-    prob[i] = std::exp(prob[i] - maximum);
-    sum += prob[i];
+  for(size_t j = 0; j < n; ++j) {
+    sum[j] = std::exp(-center - maximum[j]);
+    value[j] += (y ? prob[j+(y-1)*n] : -center) - maximum[j];
   }
-  for(size_t i = 0; i < n_vars(); ++i) prob[i] /= sum;
-  return numerator - std::log(sum);
+  for(size_t i = 0; i < n_vars(); ++i) {
+    auto lp = prob + i*n;
+    for(size_t j = 0; j < n; ++j) {
+      lp[j] = std::exp(lp[j] - maximum[j]);
+      sum[j] += lp[j];
+    }
+  }
+  for(size_t j = 0; j < n; ++j) {
+    value[j] -= std::log(sum[j]);
+    if(normalize) sum[j] = 1./sum[j];
+  }
+  if(normalize)
+    for(size_t i = 0; i < n_vars(); ++i)
+      for(size_t j = 0; j < n; ++j)
+        prob[j+i*n] *= sum[j];
+}
+
+template<bool comp_grad>
+double mixed_mult_logit_term<comp_grad>::observation(
+    size_t k, double const *point, double *prob) const {
+  double value = 0., maximum, sum;
+  observation(k, point, 1, &value, prob, &maximum, &sum, true);
+  return value;
 }
 
 template<bool comp_grad>
 void mixed_mult_logit_term<comp_grad>::eval_log(
     double const *points, size_t n, double *out, simple_mem_stack<double> &mem) const {
   simple_mem_stack<double>::scope scratch(mem);
-  auto prob = mem.get(n_vars());
+  auto maximum = mem.get(n), sum = mem.get(n);
+  auto tmp = comp_grad ? nullptr : mem.get(n*n_vars());
   std::fill_n(out, n, 0.);
-  for(size_t k = 0; k < eta.n_cols; ++k)
-    for(size_t j = 0; j < n; ++j) {
-      out[j] += observation(k, points+j, n, prob);
-      if constexpr(comp_grad)
-        for(size_t i = 0; i < n_vars(); ++i)
-          out[j+(1+i+k*n_vars())*n] = (which_category[k] == i+1) - prob[i];
-    }
+  for(size_t k = 0; k < eta.n_cols; ++k) {
+    auto prob = comp_grad ? out + (1+k*n_vars())*n : tmp;
+    observation(k, points, n, out, prob, maximum, sum, comp_grad);
+    if constexpr(comp_grad)
+      for(size_t i = 0; i < n_vars(); ++i) {
+        double const indicator = which_category[k] == i+1;
+        for(size_t j = 0; j < n; ++j)
+          prob[j+i*n] = indicator - prob[j+i*n];
+      }
+  }
 }
 
 template<bool comp_grad>
@@ -61,7 +92,7 @@ double mixed_mult_logit_term<comp_grad>::log_integrand(
   auto prob = mem.get(n_vars());
   double value = 0.;
   for(size_t k = 0; k < eta.n_cols; ++k)
-    value += observation(k, point, 1, prob);
+    value += observation(k, point, prob);
   return value;
 }
 
@@ -73,7 +104,7 @@ double mixed_mult_logit_term<comp_grad>::log_integrand_grad(
   double value = 0.;
   std::fill_n(grad, n_vars(), 0.);
   for(size_t k = 0; k < eta.n_cols; ++k) {
-    value += observation(k, point, 1, prob);
+    value += observation(k, point, prob);
     for(size_t i = 0; i < n_vars(); ++i)
       grad[i] += (which_category[k] == i+1) - prob[i];
   }
@@ -87,7 +118,7 @@ void mixed_mult_logit_term<comp_grad>::log_integrand_hess(
   auto prob = mem.get(n_vars());
   std::fill_n(hess, n_vars()*n_vars(), 0.);
   for(size_t k = 0; k < eta.n_cols; ++k) {
-    observation(k, point, 1, prob);
+    observation(k, point, prob);
     for(size_t j = 0; j < n_vars(); ++j)
       for(size_t i = 0; i < n_vars(); ++i)
         hess[i+j*n_vars()] += prob[i] * (prob[j] - (i == j));

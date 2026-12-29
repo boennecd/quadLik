@@ -131,24 +131,68 @@ inline size_t parameter_count(size_t outputs, likelihood_outputs layout) {
     throw std::invalid_argument("Expected a value, gradient and full Hessian");
   return p;
 }
-// Convert log derivatives in place. Form all second derivatives before
-// overwriting the scores. Vanishing tail nodes may have infinite scores.
+
+// Convert log derivatives in place. Process ordinary nodes by column so
+// that the scores stay available until the entire Hessian is complete.
 inline void exponentiate(double *out, size_t n, size_t width,
                          likelihood_outputs layout, double shift = 0.) {
   auto const p = parameter_count(width, layout);
-  for(size_t k = 0; k < n; ++k)
-    out[k] = std::exp(out[k] - shift);
-  if(layout == likelihood_outputs::value_gradient_hessian)
-    for(size_t j = 0; j < p; ++j)
-      for(size_t i = 0; i < p; ++i) {
-        auto h = out + (1+p+i+j*p)*n;
-        auto si = out + (1+i)*n, sj = out + (1+j)*n;
-        for(size_t k = 0; k < n; ++k)
-          h[k] = out[k] == 0 ? 0 : out[k] * (h[k] + si[k]*sj[k]);
+  bool const second = layout == likelihood_outputs::value_gradient_hessian;
+  size_t start = 0;
+  auto convert = [&](size_t end) {
+    if(start == end) return;
+    if(second)
+      for(size_t j = 0; j < p; ++j)
+        for(size_t i = 0; i < p; ++i) {
+          auto h = out + (1+p+i+j*p)*n;
+          auto si = out + (1+i)*n, sj = out + (1+j)*n;
+          for(size_t k = start; k < end; ++k)
+            h[k] = out[k]*(h[k] + si[k]*sj[k]);
+        }
+    for(size_t j = 1; j <= p; ++j)
+      for(size_t k = start; k < end; ++k)
+        out[k+j*n] *= out[k];
+  };
+  for(size_t k = 0; k < n; ++k) {
+    double const z = out[k] - shift;
+    // Keep exp(z) and products of nonzero scores in the normal range.
+    bool extreme = std::abs(z) > 700.;
+    if(second)
+      for(size_t j = 1; j <= p && !extreme; ++j) {
+        double const s = std::abs(out[k+j*n]);
+        extreme = s > 1e150 || (s != 0 && s < 1e-150);
       }
-  for(size_t j = 1; j <= p; ++j)
-    for(size_t k = 0; k < n; ++k)
-      out[k+j*n] = out[k] == 0 ? 0 : out[k]*out[k+j*n];
+    if(!p || !extreme) {
+      out[k] = std::exp(z);
+      continue;
+    }
+    convert(k);
+    start = k+1;
+    // Near the limits of double, a derivative can still be representable
+    // when the value is not. Split exp(z) into four identical factors.
+    // Even exp(z/2) can underflow before it multiplies a large score.
+    double const root = std::exp(z/4);
+    if(root == 0) {
+      for(size_t j = 0; j < width; ++j) out[k+j*n] = 0.;
+      continue;
+    }
+    auto half = [root](double v) { return v == 0 ? 0. : (v*root)*root; };
+    if(second)
+      for(size_t j = 0; j < p; ++j)
+        for(size_t i = 0; i < p; ++i) {
+          double &h = out[k+(1+p+i+j*p)*n];
+          double const a = out[k+(1+i)*n], b = out[k+(1+j)*n];
+          double const product = a*b;
+          // Preserve cancellation with the log Hessian whenever possible.
+          if(std::isnormal(product) || a == 0 || b == 0)
+            h = half(half(h + product));
+          else
+            h = half(half(h)) + half(a)*half(b);
+        }
+    for(size_t j = 1; j <= p; ++j) out[k+j*n] = half(half(out[k+j*n]));
+    out[k] = half(half(1.));
+  }
+  convert(n);
 }
 
 // Built-in rules can return a common log scale to log_likelihood(). A
@@ -179,8 +223,9 @@ class likelihood_product final : public integrand {
   size_t v_n_vars = 0, v_n_out = 1, max_width = 0;
 
 public:
-  /// The caller owns the factors. Supply log derivatives directly without
-  /// post-processing. Value-only factors work with either layout.
+  /// The caller owns the factors. Supply full Hessians directly. The gradient
+  /// layout also supports linear post-processing of each factor's derivatives.
+  /// Value-only factors work with either layout.
   likelihood_product(std::vector<integrand const *> const &problems,
                      likelihood_outputs layout = likelihood_outputs::value_gradient);
 
@@ -188,6 +233,8 @@ public:
   size_t n_out() const override { return v_n_out; }
 
   void eval_log(double const *, size_t, double *, simple_mem_stack<double> &) const override;
+
+  void post_process(double *, simple_mem_stack<double> &) const override;
 
   double log_integrand
     (double const *point, simple_mem_stack<double> &mem) const;

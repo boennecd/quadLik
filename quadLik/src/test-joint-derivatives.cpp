@@ -261,6 +261,70 @@ context("Joint likelihood derivatives") {
     CATCH_REQUIRE_THROWS_AS(integrands::likelihood_product({&term}), std::invalid_argument);
   }
 
+  test_that("raw derivatives can be representable when the likelihood is not") {
+    // A linear likelihood has zero second derivative, even at a point
+    // where its value and gradient are both beyond the range of double.
+    double linear[]{800., 1., -1.};
+    likelihood_detail::exponentiate(linear, 1, 3, full);
+    expect_true(linear[2] == 0.);
+
+    struct factor final : integrand {
+      double z, score;
+      factor(double z, double s, likelihood_outputs layout) : integrand(layout), z(z), score(s) {}
+      size_t n_vars() const override { return 1; }
+      size_t n_out() const override { return log_layout() == full ? 3 : 2; }
+      void eval_log(double const *, size_t n, double *out, simple_mem_stack<double> &) const override {
+        std::fill_n(out, n, z);
+        std::fill_n(out+n, n, score);
+        if(n_out() == 3) std::fill_n(out+2*n, n, 0.);
+      }
+    };
+    simple_mem_stack<double> mem;
+    for(auto layout : {gradient, full}) {
+      // At parameter zero, f(t) = a * exp(t/a) gives f(0) = a and f'(0) = 1.
+      for(double a : {1e-200, 1e200}) {
+        factor f(std::log(a), 1/a, layout), g(std::log(3.), 0., layout);
+        integrands::likelihood_product product({&f, &f, &g}, layout);
+        auto raw = quadLik::eval(product, arma::mat(1,1,arma::fill::zeros), mem);
+        expect_true((a < 1 ? raw[0] == 0 : std::isinf(raw[0])));
+        for(size_t j : {1,2}) expect_true(std::abs(raw[j]/a - 3.) < 1e-12);
+        expect_true(raw[3] == 0.);
+        if(layout == full)
+          for(size_t j : {4,5,7,8}) expect_true(std::abs(raw[j]-3.) < 1e-12);
+      }
+    }
+  }
+
+  test_that("a small scaled value offsets a large score product") {
+    struct tail final : integrand {
+      tail() : integrand(full) {}
+      size_t n_vars() const override { return 1; }
+      size_t n_out() const override { return 3; }
+      void eval_log(double const *x, size_t n, double *out, simple_mem_stack<double> &) const override {
+        for(size_t k = 0; k < n; ++k) {
+          out[k] = x[k] < 0 ? -600. : 0.;
+          out[k+n] = x[k] < 0 ? std::exp(400.) : 0.;
+          out[k+2*n] = 0.;
+        }
+      }
+    } term;
+    simple_mem_stack<double> mem;
+    auto log = log_likelihood(hermite{2}, term, mem, 1);
+    expect_true(std::abs(log[2]/std::exp(200.) - 1.) < 1e-12);
+  }
+
+  test_that("a product preserves the Gaussian mean and covariance scores") {
+    simple_mem_stack<double> mem;
+    arma::vec eta{0.}, weights{0.}, m{.1};
+    arma::mat M(1,1,arma::fill::zeros), S(1,1,arma::fill::value(.5));
+    expected_survival_term<false> constant(eta, weights, M);
+    rescale_shift_problem<true> model(S, m, constant);
+    auto value = integrate(hermite{3}, integrands::likelihood_product({&model}), mem);
+    expect_true(std::abs(value[0]-1.) < 1e-14);
+    expect_true(std::abs(value[1]) < 1e-14);
+    expect_true(std::abs(value[2]) < 1e-14);
+  }
+
   test_that("opposite factor scales preserve all three log scores") {
     // At u = 1 each factor exp(b*u) has score one. Multiplying the last
     // two factors first would overflow or underflow for these coefficients.
@@ -443,6 +507,8 @@ context("Joint likelihood derivatives") {
     term.log_integrand_hess(point, h, mem);
     expect_true((g[0] == .5 && g[1] == -.5));
     expect_true((h[0] == -.25 && h[1] == .25 && h[2] == .25 && h[3] == -.25));
+    expect_true(check_adaptive_derivatives(term, {{0.,0.},{.1,-.2}}, mem).passed());
+    eta.fill(1e20);
     expect_true(check_adaptive_derivatives(term, {{0.,0.},{.1,-.2}}, mem).passed());
   }
 

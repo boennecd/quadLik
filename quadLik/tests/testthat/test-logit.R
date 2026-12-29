@@ -15,3 +15,10 @@ test_that(desc = "equal extreme predictors split the nonreference mass", code = 
   expect_equal(object = as.numeric(x = score), expected = c(slope, -slope),
                tolerance = 1e-13)
 })
+
+test_that(desc = "large common offsets preserve random effect differences", code = {
+  gradient <- function(offset) mixed_mult_logit_term_grad(
+    eta = matrix(data = offset, nrow = 2L, ncol = 1L), Sigma = diag(x = 2L),
+    which_category = 1L, order = 15L, use_adaptive = FALSE)
+  expect_equal(object = gradient(1e20), expected = gradient(1000), tolerance = 1e-13)
+})

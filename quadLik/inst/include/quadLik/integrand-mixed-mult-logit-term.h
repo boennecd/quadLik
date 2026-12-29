@@ -35,8 +35,9 @@ class mixed_mult_logit_term final : public integrand {
   size_t const v_n_vars = eta.n_rows,
                v_n_out{comp_grad ? 1 + eta.n_rows * eta.n_cols: 1};
 
-  double observation(size_t k, double const *point, size_t stride,
-                     double *prob) const;
+  void observation(size_t k, double const *points, size_t n, double *value,
+                   double *prob, double *maximum, double *sum, bool normalize) const;
+  double observation(size_t k, double const *point, double *prob) const;
 public:
   mixed_mult_logit_term
     (arma::mat const &eta, arma::uvec const &which_category);

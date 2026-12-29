@@ -98,6 +98,32 @@ inline void likelihood_product::log_integrand_hess
   }
 }
 
+inline void likelihood_product::post_process
+(double *res, simple_mem_stack<double> &mem) const {
+  if(*log_layout() == likelihood_outputs::value_gradient_hessian) return; // All Hessian blocks are complete at each point.
+  double const integral{res[0]};
+  res += 1;
+
+  for(auto p : problems){
+    size_t const p_n_out{p->n_out()};
+    if(p_n_out < 2)
+      continue;
+
+    simple_mem_stack<double>::scope scratch(mem);
+    double * const cp{mem.get(p_n_out)};
+
+    cp[0] = integral;
+    std::copy(res, res + p_n_out - 1, cp + 1);
+    simple_mem_stack<double>::scope callback_memory(mem);
+    p->post_process(cp, mem);
+
+    if(cp[0] != integral)
+      throw std::runtime_error("post_process changed the first element");
+    std::copy(cp + 1, cp + p_n_out, res);
+    res += p_n_out - 1;
+  }
+}
+
 } // namespace quadLik::integrands
 
 #endif
