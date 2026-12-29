@@ -328,6 +328,8 @@ context("Contributions to a Gaussian integral") {
     auto run = [&](save_contributions save) { integrate(rule, model, mem, save); };
     CATCH_REQUIRE_THROWS_AS(run({1, x, w}), std::invalid_argument);
     CATCH_REQUIRE_THROWS_AS(run({0, x, x}), std::invalid_argument);
+    CATCH_REQUIRE_THROWS_AS(integrate(nullptr, rule, model, mem, save_contributions(0, x, w)),
+                            std::invalid_argument);
     CATCH_REQUIRE_THROWS_AS(integrate(w.data(), rule, model, mem, save_contributions(0, x, w)),
                             std::invalid_argument);
     CATCH_REQUIRE_THROWS_AS(run({0, nullptr, 18, w.data(), 9}), std::invalid_argument);

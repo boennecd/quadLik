@@ -69,7 +69,7 @@ struct integrand {
 
   /// Evaluate once and also copy the model coordinates to a column-major
   /// buffer with leading dimension stride. Coordinate transformations must
-  /// forward this call to their inner model with the transformed points.
+  /// preserve n_vars() and forward the transformed points to the inner model.
   virtual void eval_with_points(double const *points, size_t n, double *out,
                                 simple_mem_stack<double> &mem,
                                 double *saved, size_t stride) const {
@@ -126,9 +126,9 @@ public:
     : problem(problem), save(save), rows(rows) {
     if(save.column >= problem.n_out())
       throw std::invalid_argument("Invalid contribution column");
-    if(!rows || !save.points || !save.values || save.values_size < rows ||
+    if(!out || !rows || !save.points || !save.values || save.values_size < rows ||
        save.points_size / rows < problem.n_vars())
-      throw std::invalid_argument("Supply space for all points and contributions");
+      throw std::invalid_argument("Supply space for the result, points and contributions");
     auto overlap = [](double *x, size_t nx, double *y, size_t ny) {
       std::less<double *> before;
       return before(x, y + ny) && before(y, x + nx);

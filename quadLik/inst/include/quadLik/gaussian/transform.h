@@ -69,8 +69,8 @@ public:
      double const rel_eps = 1e-6, PSQN::psqn_uint const max_it = 1000L,
      double const c1 = .0001, double const c2 = .9, double const gr_tol = -1);
 
-  size_t n_vars() const { return v_n_vars; }
-  size_t n_out() const { return v_n_out; }
+  size_t n_vars() const override { return v_n_vars; }
+  size_t n_out() const override { return v_n_out; }
 
   void eval(double const *x, size_t n, double *out,
             simple_mem_stack<double> &mem) const override {
@@ -82,7 +82,7 @@ public:
     eval_impl<true>(x, n, out, mem, saved, stride);
   }
 
-  void post_process(double *res, simple_mem_stack<double> &mem) const;
+  void post_process(double *res, simple_mem_stack<double> &mem) const override;
 };
 
 /**
@@ -182,8 +182,8 @@ public:
     (arma::mat const &Sigma, arma::vec const &m,
      integrand const &inner_problem);
 
-  size_t n_vars() const { return v_n_vars; }
-  size_t n_out() const { return v_n_out; }
+  size_t n_vars() const override { return v_n_vars; }
+  size_t n_out() const override { return v_n_out; }
 
   void eval(double const *x, size_t n, double *out,
             simple_mem_stack<double> &mem) const override {
@@ -196,17 +196,17 @@ public:
   }
 
   double log_integrand
-    (double const *point, simple_mem_stack<double> &mem) const;
+    (double const *point, simple_mem_stack<double> &mem) const override;
 
   double log_integrand_grad
     (double const *point, double * __restrict__ grad,
-     simple_mem_stack<double> &mem) const;
+     simple_mem_stack<double> &mem) const override;
 
   void log_integrand_hess
     (double const *point, double *hess,
-     simple_mem_stack<double> &mem) const;
+     simple_mem_stack<double> &mem) const override;
 
-  void post_process(double *res, simple_mem_stack<double> &mem) const;
+  void post_process(double *res, simple_mem_stack<double> &mem) const override;
 };
 
 } // namespace quadLik::gaussian
