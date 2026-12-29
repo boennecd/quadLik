@@ -64,7 +64,7 @@ class mixed_weibull_term final : public integrand {
 public:
   mixed_weibull_term(arma::vec const &time, arma::vec const &event, double shape,
                      arma::vec const &eta, arma::mat const &Z):
-    log_ratio(time.n_elem), event(event), shape(shape), Z(Z) {
+    integrand(likelihood_outputs::value_gradient), log_ratio(time.n_elem), event(event), shape(shape), Z(Z) {
     if(time.is_empty() || event.n_elem != time.n_elem || eta.n_elem != time.n_elem ||
        Z.n_cols != time.n_elem || Z.n_rows == 0)
       throw std::invalid_argument("Supply one time, event, offset and column of Z per observation");
@@ -92,16 +92,12 @@ public:
   size_t n_vars() const override { return Z.n_rows; }
   size_t n_out() const override { return comp_grad ? 2 + event.n_elem + Z.n_elem : 1; }
 
-  void eval(double const *points, size_t n, double *out,
+  void eval_log(double const *points, size_t n, double *out,
             simple_mem_stack<double> &) const override {
     for(size_t i = 0; i < n; ++i) {
       double *scores = comp_grad ? out + i + n : nullptr;
-      double const value = std::exp(evaluate(points + i, n, scores, nullptr, nullptr));
-      out[i] = value;
+      out[i] = evaluate(points + i, n, scores, nullptr, nullptr);
       if constexpr(comp_grad) {
-        // Scale the scores only after all observations have contributed.
-        for(size_t j = 0; j <= event.n_elem; ++j)
-          scores[j*n] = value == 0 ? 0 : value * scores[j*n];
         double *dz = scores + (event.n_elem + 1)*n;
         for(size_t j = 0; j < event.n_elem; ++j)
           for(size_t k = 0; k < n_vars(); ++k)

@@ -113,9 +113,22 @@ inline arma::vec post_process(integrand const &problem,
  */
 class arma_integrand : public integrand {
 protected:
+  using integrand::integrand;
+
+  /// Return an n_points by n_out() matrix of log likelihoods and log derivatives.
+  virtual arma::mat eval_log(arma::mat const &, simple_mem_stack<double> &) const {
+    throw std::logic_error("Supply eval_log() for a log likelihood");
+  }
+
   /// Return an n_points by n_out() matrix.
   virtual arma::mat eval(arma::mat const &points,
-                         simple_mem_stack<double> &mem) const = 0;
+                         simple_mem_stack<double> &mem) const {
+    if(!log_layout()) throw std::logic_error("Supply eval() or select a log likelihood layout");
+    auto result = eval_log(points, mem);
+    detail::check_eval_result(result, points.n_rows, n_out());
+    likelihood_detail::exponentiate(result.memptr(), points.n_rows, n_out(), *log_layout());
+    return result;
+  }
 
   virtual double log_integrand(arma::vec const &,
                                simple_mem_stack<double> &) const {
@@ -148,6 +161,16 @@ private:
   // view. Keep the view const because the source buffer can be read-only.
   void eval(double const *points, size_t const n_points, double *outs,
             simple_mem_stack<double> &mem) const final {
+    evaluate(points, n_points, outs, mem, false);
+  }
+
+  void eval_log(double const *points, size_t n_points, double *outs,
+                simple_mem_stack<double> &mem) const final {
+    evaluate(points, n_points, outs, mem, true);
+  }
+
+  void evaluate(double const *points, size_t n_points, double *outs,
+                simple_mem_stack<double> &mem, bool log) const {
     simple_mem_stack<double>::scope callback_memory(mem);
     auto const n_columns = n_vars();
     auto const n_outputs = n_out();
@@ -155,7 +178,7 @@ private:
     detail::check_arma_shape(n_points, n_outputs);
     arma::mat const view(const_cast<double *>(points), n_points, n_columns,
                          false, true);
-    arma::mat const result = eval(view, mem);
+    arma::mat const result = log ? eval_log(view, mem) : eval(view, mem);
     detail::check_eval_result(result, n_points, n_outputs);
     if(!result.is_empty())
       std::copy(result.begin(), result.end(), outs);

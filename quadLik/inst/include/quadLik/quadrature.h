@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cmath>
 #include <numeric>
+#include <optional>
 #include <limits>
 #include <stdexcept>
 
@@ -14,10 +15,29 @@ namespace quadLik {
 
 inline constexpr size_t default_batch_size = 128;
 
+/// Value, gradient and optional full column-major Hessian.
+enum class likelihood_outputs { value_gradient, value_gradient_hessian };
+
 /// Supply g(x) at the points requested by the rule. The rule defines the
-/// domain and integration measure. Fixed rules only require eval() and the
-/// dimensions. Adaptation can also use derivatives of log g(x).
+/// domain and integration measure. Fixed rules require the dimensions and
+/// either eval() or a log layout and eval_log(). Mode derivatives use x.
 struct integrand {
+protected:
+  std::optional<likelihood_outputs> log_outputs;
+
+  /// Opt in to log batches. Wrappers forward the inner model's layout.
+  explicit integrand(std::optional<likelihood_outputs> layout) : log_outputs(layout) {}
+
+public:
+  integrand() = default;
+  std::optional<likelihood_outputs> log_layout() const { return log_outputs; }
+
+  /// Positive likelihoods supply log L, parameter scores and optionally the
+  /// log Hessian, in the same column order as eval(). No weights or scaling.
+  virtual void eval_log(double const *, size_t, double *, simple_mem_stack<double> &) const {
+    throw std::logic_error("Supply eval_log() for a log likelihood");
+  }
+
   /// the number of variables
   virtual size_t n_vars() const = 0;
   /// the number of output
@@ -32,7 +52,7 @@ struct integrand {
    */
   virtual void eval
     (double const *points, size_t const n_points, double * __restrict__ outs,
-     simple_mem_stack<double> &mem) const = 0;
+     simple_mem_stack<double> &mem) const;
 
   /// evaluates log g_i for the element chosen for the adaptive method
   virtual double log_integrand
@@ -59,8 +79,9 @@ struct integrand {
     throw std::runtime_error("not implemented");
   }
 
-  /// Optionally post-process the n_out() results. Preserve enclosing workspace
-  /// marks, as in eval().
+  /// Optionally post-process the n_out() results. Log batches share a scale
+  /// across columns, so any post-processing must be linear in the results.
+  /// Preserve enclosing workspace marks, as in eval().
   virtual void post_process
     (double *res, simple_mem_stack<double> &mem) const { }
 
@@ -87,9 +108,6 @@ inline std::vector<double> integrate(Rule const &rule, integrand const &problem,
   return result;
 }
 
-/// Raw conditional likelihood, gradient and optional full column-major Hessian.
-enum class likelihood_outputs { value_gradient, value_gradient_hessian };
-
 namespace likelihood_detail {
 inline size_t output_count(size_t p, likelihood_outputs layout) {
   constexpr size_t limit = std::numeric_limits<int>::max();
@@ -113,43 +131,63 @@ inline size_t parameter_count(size_t outputs, likelihood_outputs layout) {
     throw std::invalid_argument("Expected a value, gradient and full Hessian");
   return p;
 }
+// Convert log derivatives in place. Form all second derivatives before
+// overwriting the scores. Vanishing tail nodes may have infinite scores.
+inline void exponentiate(double *out, size_t n, size_t width,
+                         likelihood_outputs layout, double shift = 0.) {
+  auto const p = parameter_count(width, layout);
+  for(size_t k = 0; k < n; ++k)
+    out[k] = std::exp(out[k] - shift);
+  if(layout == likelihood_outputs::value_gradient_hessian)
+    for(size_t j = 0; j < p; ++j)
+      for(size_t i = 0; i < p; ++i) {
+        auto h = out + (1+p+i+j*p)*n;
+        auto si = out + (1+i)*n, sj = out + (1+j)*n;
+        for(size_t k = 0; k < n; ++k)
+          h[k] = out[k] == 0 ? 0 : out[k] * (h[k] + si[k]*sj[k]);
+      }
+  for(size_t j = 1; j <= p; ++j)
+    for(size_t k = 0; k < n; ++k)
+      out[k+j*n] = out[k] == 0 ? 0 : out[k]*out[k+j*n];
+}
+
+// Built-in rules can return a common log scale to log_likelihood(). A
+// third-party rule accepting double * still writes ordinary raw integrals.
+struct rule_output {
+  double *values, *log_scale;
+  rule_output(double *values, double *log_scale = nullptr)
+    : values(values), log_scale(log_scale) {}
+  operator double *() const { return values; }
+};
 } // namespace likelihood_detail
+
+inline void integrand::eval(double const *points, size_t n, double *out,
+                            simple_mem_stack<double> &mem) const {
+  if(!log_outputs) throw std::logic_error("Supply eval() or select a log likelihood layout");
+  simple_mem_stack<double>::scope callback(mem);
+  eval_log(points, n, out, mem);
+  likelihood_detail::exponentiate(out, n, n_out(), *log_outputs);
+}
 
 namespace integrands {
 
-/**
- * Multiply the first output of each factor. Both derivative layouts
- * use the product rule without division, including at a zero factor.
- * Each factor contributes one parameter block in input order. For
- * parameter j of factor i, return its derivative times the product of
- * all other factors. The full Hessian also includes mixed blocks.
- */
-class likelihood_product final : public integrand  {
+/// Sum conditional log likelihoods in factor order. Each factor supplies
+/// its own parameter block. Map shared parameters after integration.
+class likelihood_product final : public integrand {
   std::vector<integrand const *> problems;
-
-  std::vector<size_t> n_outs;
-  size_t v_n_vars = 0, v_n_out = 1;
-  bool hessian;
-
-  template<bool Hessian>
-  void eval_product(double const *points, size_t n, double *out,
-                    simple_mem_stack<double> &mem) const;
+  std::vector<size_t> counts;
+  size_t v_n_vars = 0, v_n_out = 1, max_width = 0;
 
 public:
-  /// The default preserves the original concatenated gradient layout.
-  /// For value_gradient_hessian, each factor must supply raw derivatives
-  /// directly in eval(), without post-processing. The result uses one
-  /// parameter block per factor in input order, including all mixed blocks.
-  /// The caller owns the factors and maps shared parameters after integration.
+  /// The caller owns the factors. Supply log derivatives directly without
+  /// post-processing. Value-only factors work with either layout.
   likelihood_product(std::vector<integrand const *> const &problems,
                      likelihood_outputs layout = likelihood_outputs::value_gradient);
 
-  size_t n_vars() const { return v_n_vars; }
-  size_t n_out() const { return v_n_out; }
+  size_t n_vars() const override { return v_n_vars; }
+  size_t n_out() const override { return v_n_out; }
 
-  void eval
-    (double const *points, size_t const n_points, double * __restrict__ outs,
-     simple_mem_stack<double> &mem) const;
+  void eval_log(double const *, size_t, double *, simple_mem_stack<double> &) const override;
 
   double log_integrand
     (double const *point, simple_mem_stack<double> &mem) const;
@@ -161,8 +199,6 @@ public:
   void log_integrand_hess
     (double const *point, double *hess,
      simple_mem_stack<double> &mem) const;
-
-  void post_process(double *res, simple_mem_stack<double> &mem) const;
 };
 
 } // namespace integrands

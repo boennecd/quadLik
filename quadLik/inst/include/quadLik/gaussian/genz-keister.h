@@ -22,7 +22,7 @@ inline void check_sparse_batch(size_t dim, size_t outputs, size_t target_size) {
 
 class genz_keister_grid;
 /// Write n_out() values to a result buffer disjoint from the integration inputs.
-inline void integrate_rule(double * __restrict__ res, genz_keister_grid const &grid, integrand const &problem,
+inline void integrate_rule(likelihood_detail::rule_output res, genz_keister_grid const &grid, integrand const &problem,
                 simple_mem_stack<double> &mem);
 
 /// Owns the standardized nodes and signed weights for repeated integrations.
@@ -39,7 +39,7 @@ public:
     return sizeof(*this) + (points.capacity() + weights.capacity()) * sizeof(double);
   }
 
-  friend void integrate_rule(double * __restrict__ res, genz_keister_grid const &grid,
+  friend void integrate_rule(likelihood_detail::rule_output res, genz_keister_grid const &grid,
                   integrand const &problem, simple_mem_stack<double> &mem) {
     if(problem.n_vars() != grid.dimension)
       throw std::invalid_argument("Genz-Keister grid dimension differs from the problem");
@@ -49,15 +49,15 @@ public:
     size_t const capacity = std::min(grid.batch_size, grid.n_points());
     detail::check_sparse_batch(grid.dimension, outputs, capacity);
     double *outs = mem.get(capacity * outputs);
-    std::fill_n(res, outputs, 0.);
+    quadLik::detail::batch_accumulator sum(res, problem);
     for(size_t start = 0; start < grid.n_points();) {
       size_t const n = std::min(capacity, grid.n_points() - start);
       // Each batch directly views the next contiguous block of stored coordinates.
-      quadLik::detail::accumulate_batch(res, outputs, outs, n, grid.points.data() + start * grid.dimension,
-                               grid.weights.data() + start, problem, mem);
+      sum.add(outs, n, grid.points.data() + start * grid.dimension,
+              grid.weights.data() + start, mem);
       start += n;
     }
-    problem.post_process(res, mem);
+    sum.finish(mem);
   }
 };
 
@@ -180,7 +180,7 @@ struct genz_keister {
   std::size_t level;
 };
 
-inline void integrate_rule(double *out, genz_keister rule,
+inline void integrate_rule(likelihood_detail::rule_output out, genz_keister rule,
                            integrand const &problem, simple_mem_stack<double> &mem,
                            std::size_t target_size = default_batch_size) {
   auto const grid = make_genz_keister_grid(problem.n_vars(), rule.level, target_size);

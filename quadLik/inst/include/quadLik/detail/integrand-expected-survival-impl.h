@@ -7,7 +7,7 @@ namespace quadLik {
 template<bool comp_grad>
 expected_survival_term<comp_grad>::expected_survival_term
   (arma::vec const &eta, arma::vec const &weights, arma::mat const &M):
-  eta{eta}, weights{weights}, M{M} {
+  integrand(likelihood_outputs::value_gradient), eta{eta}, weights{weights}, M{M} {
     if(eta.n_elem != weights.n_elem)
       throw std::invalid_argument("eta.n_elem != weights.n_elem");
     else if(eta.n_elem != M.n_rows)
@@ -15,7 +15,7 @@ expected_survival_term<comp_grad>::expected_survival_term
   }
 
 template<bool comp_grad>
-void expected_survival_term<comp_grad>::eval
+void expected_survival_term<comp_grad>::eval_log
   (double const *points, size_t const n_points, double * __restrict__ outs,
    simple_mem_stack<double> &mem) const {
   simple_mem_stack<double>::scope scratch(mem);
@@ -43,23 +43,15 @@ void expected_survival_term<comp_grad>::eval
     double const weight = -weights[i];
     for(size_t j = 0; j < n_points; ++j){
       size_t const idx = j + i * n_points;
-      double const hazard = weight * std::exp(lps[idx]);
+      double const hazard = weight == 0 ? 0 : weight * std::exp(lps[idx]);
       if constexpr(comp_grad)
         lps[idx] = hazard;
       outs[j] += hazard;
     }
   }
-  for(size_t j = 0; j < n_points; ++j)
-    outs[j] = std::exp(outs[j]);
 
   if constexpr(comp_grad){
-    double * const __restrict__ d_lps{outs + n_points};
-
-    // finish the computation of the derivatives w.r.t. each linear predictor
-    for(size_t i = 0; i < n_lps; ++i)
-      for(size_t j = 0; j < n_points; ++j)
-        d_lps[j + i * n_points] *= outs[j];
-
+    double * const d_lps{outs + n_points};
     // the derivatives w.r.t. eta are already set
     outs += n_points;
 
@@ -94,7 +86,7 @@ double expected_survival_term<comp_grad>::log_integrand
 
   double out{};
   for(size_t i = 0; i < n_lps; ++i)
-    out -= weights[i] * std::exp(lp[i]);
+    if(weights[i] != 0) out -= weights[i] * std::exp(lp[i]);
 
   return out;
 }
@@ -120,7 +112,7 @@ double expected_survival_term<comp_grad>::log_integrand_grad
 
   double out{};
   for(size_t i = 0; i < n_lps; ++i){
-    lp[i] = -weights[i] * std::exp(lp[i]); // the derivative w.r.t. lp
+    lp[i] = weights[i] == 0 ? 0 : -weights[i] * std::exp(lp[i]); // the derivative w.r.t. lp
     out += lp[i];
   }
 
@@ -152,7 +144,7 @@ void expected_survival_term<comp_grad>::log_integrand_hess
        point, &i_ONE, &d_ONE, lp, &i_ONE);
 
   for(size_t i = 0; i < n_lps; ++i)
-    lp[i] = -weights[i] * std::exp(lp[i]);
+    lp[i] = weights[i] == 0 ? 0 : -weights[i] * std::exp(lp[i]);
 
   // TODO: do this smarter
   arma::mat H(hess, n_vars(), n_vars(), false, true);

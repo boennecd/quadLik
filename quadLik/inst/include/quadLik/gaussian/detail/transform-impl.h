@@ -48,7 +48,7 @@ inline adaptive_problem::adaptive_problem
   (integrand const &problem, simple_mem_stack<double> &mem,
    double const rel_eps, PSQN::psqn_uint const max_it, double const c1,
    double const c2, double const gr_tol):
-  problem{problem} {
+  integrand(problem.log_layout()), problem{problem} {
     // attempt to find the mode
     mode_problem my_mode_problem(problem, mem);
     mu.zeros(n_vars());
@@ -68,13 +68,7 @@ inline adaptive_problem::adaptive_problem
             hess_inv(hess.end(), n_vars(), n_vars(), false);
       my_mode_problem.hess(mu.memptr(), hess.memptr());
 
-      if((succeeded = arma::inv_sympd(hess_inv, hess))){
-        succeeded = arma::chol(C, hess_inv);
-
-        sq_C_deter = 1;
-        for(arma::uword i = 0; i < C.n_cols; ++i)
-          sq_C_deter *= C(i, i);
-      }
+      succeeded = arma::inv_sympd(hess_inv, hess) && arma::chol(C, hess_inv);
     }
 
     if(!succeeded){
@@ -82,58 +76,58 @@ inline adaptive_problem::adaptive_problem
       mu.zeros(n_vars());
       C.zeros(n_vars(), n_vars());
       C.diag() += 1;
-      sq_C_deter = 1;
+    }
+    for(size_t j = 0; j < n_vars(); ++j)
+      log_jacobian += std::log(std::abs(C(j,j)));
+  }
+
+namespace detail {
+// Row vectors transform as u = mu + x C with upper triangular C.
+inline void adaptive_batch(integrand const &problem, arma::vec const &mu,
+                           arma::mat const &C, double log_jacobian,
+                           double const *points, size_t n, double *out,
+                           simple_mem_stack<double> &mem) {
+  simple_mem_stack<double>::scope scratch(mem);
+  size_t const d = problem.n_vars(), width = problem.n_out();
+  auto u = mem.get(n*d);
+  std::copy_n(points, n*d, u);
+  int const rows = n, cols = d;
+  constexpr double one = 1.;
+  constexpr char right = 'R', upper = 'U', normal = 'N';
+  quadLik::detail::triangular_multiply(
+    &right, &upper, &normal, &normal, &rows, &cols, &one, C.memptr(), &cols, u, &rows);
+  for(size_t j = 0; j < d; ++j)
+    for(size_t i = 0; i < n; ++i)
+      u[i+j*n] += mu[j];
+
+  bool const log = problem.log_layout().has_value();
+  {
+    simple_mem_stack<double>::scope callback(mem);
+    if(log) problem.eval_log(u, n, out, mem);
+    else problem.eval(u, n, out, mem);
+  }
+  for(size_t i = 0; i < n; ++i) {
+    double delta = log_jacobian;
+    for(size_t k = i; k < d*n; k += n)
+      delta += .5*(points[k]*points[k] - u[k]*u[k]);
+    if(log) out[i] += delta;
+    else {
+      double const factor = std::exp(delta);
+      for(size_t j = 0; j < width; ++j) out[i+j*n] *= factor;
     }
   }
+}
+} // namespace detail
 
-inline void adaptive_problem::eval
-  (double const *points, size_t const n_points, double * __restrict__ outs,
-   simple_mem_stack<double> &mem) const {
-  /// transform the points
-  simple_mem_stack<double>::scope scratch(mem);
-  double * const __restrict__
-    points_trans{mem.get(n_vars() * n_points + n_points)};
-  double * const __restrict__ fac{points_trans + n_vars() * n_points};
+inline void adaptive_problem::eval(double const *x, size_t n, double *out,
+                                   simple_mem_stack<double> &mem) const {
+  if(log_layout()) return integrand::eval(x, n, out, mem);
+  detail::adaptive_batch(problem, mu, C, log_jacobian, x, n, out, mem);
+}
 
-  // do the matrix product points.C
-  std::copy(points, points + n_points * n_vars(), points_trans);
-  {
-    int const m = n_points, n = n_vars();
-    constexpr double const alpha{1};
-    constexpr char const c_R{'R'}, c_U{'U'}, c_N{'N'};
-    quadLik::detail::triangular_multiply
-      (&c_R, &c_U, &c_N, &c_N, &m, &n, &alpha, C.memptr(), &n,
-       points_trans, &m);
-  }
-
-  // add the mode
-  for(size_t j = 0; j < n_vars(); ++j)
-    std::for_each
-      (points_trans + j * n_points, points_trans + (j + 1) * n_points,
-       [&](double &lhs){ lhs += mu[j]; });
-
-  // evaluate the inner part
-
-  simple_mem_stack<double>::scope callback_memory(mem);
-  problem.eval(points_trans, n_points, outs, mem);
-
-  // add the additional weight
-  std::fill(fac, fac + n_points, 0);
-  for(size_t j = 0; j < n_vars(); ++j){
-    size_t const offset{j * n_points};
-    for(size_t i = 0; i < n_points; ++i)
-      fac[i] +=
-        points[i + offset] * points[i + offset]
-        - points_trans[i + offset] * points_trans[i + offset];
-  }
-
-  std::for_each
-    (fac, fac + n_points,
-     [&](double &res) { res = std::exp(res / 2) * sq_C_deter; });
-
-  for(size_t j = 0; j < n_out(); ++j)
-    for(size_t i = 0; i < n_points; ++i)
-      outs[i + j * n_points] *= fac[i];
+inline void adaptive_problem::eval_log(double const *x, size_t n, double *out,
+                                       simple_mem_stack<double> &mem) const {
+  detail::adaptive_batch(problem, mu, C, log_jacobian, x, n, out, mem);
 }
 
 inline void adaptive_problem::post_process
@@ -192,7 +186,7 @@ inline double rescale_problem::log_ratio(double const *x, size_t stride, double 
 }
 
 inline rescale_problem::rescale_problem(arma::mat const &S, integrand const &inner):
-  Sigma_chol(arma::chol(detail::checked_covariance(S, inner.n_vars()))),
+  integrand(inner.log_layout()), Sigma_chol(arma::chol(detail::checked_covariance(S, inner.n_vars()))),
   inner_problem(inner), width(inner.n_out()) {
   if(!width) throw std::invalid_argument("The conditional model has no output");
 }
@@ -201,7 +195,7 @@ inline rescale_problem::rescale_problem(arma::mat const &S, integrand const &inn
                                         likelihood_outputs layout):
   rescale_problem(S, inner) {
   set_layout(layout);
-  if(second) prepare_scores(S, S);
+  if(second || log_layout()) prepare_scores(S, S);
 }
 
 inline rescale_problem::rescale_problem(arma::mat const &S, integrand const &inner,
@@ -212,6 +206,9 @@ inline rescale_problem::rescale_problem(arma::mat const &S, integrand const &inn
 }
 
 inline void rescale_problem::set_layout(likelihood_outputs layout) {
+  if(log_layout() && width > 1 && *log_layout() != layout)
+    throw std::invalid_argument("Conditional and covariance log layouts must match");
+  if(log_layout()) log_outputs = layout;
   p = likelihood_detail::parameter_count(width, layout);
   d = p + n_vars()*(n_vars()+1)/2;
   width = likelihood_detail::output_count(d, layout);
@@ -234,7 +231,18 @@ inline void rescale_problem::prepare_scores(arma::mat const &S, arma::mat const 
   }
 }
 
-inline void rescale_problem::eval
+inline void rescale_problem::eval(double const *x, size_t n, double *out,
+    simple_mem_stack<double> &mem) const {
+  if(log_layout()) return integrand::eval(x, n, out, mem);
+  evaluate(x, n, out, mem);
+}
+
+inline void rescale_problem::eval_log(double const *x, size_t n, double *out,
+    simple_mem_stack<double> &mem) const {
+  evaluate(x, n, out, mem);
+}
+
+inline void rescale_problem::evaluate
   (double const *points, size_t const n_points, double * __restrict__ outs,
    simple_mem_stack<double> &mem) const {
   simple_mem_stack<double>::scope scratch(mem);
@@ -254,15 +262,19 @@ inline void rescale_problem::eval
 
   {
     simple_mem_stack<double>::scope callback_memory(mem);
-    inner_problem.eval(us, n_points, outs, mem);
+    if(log_layout()) inner_problem.eval_log(us, n_points, outs, mem);
+    else inner_problem.eval(us, n_points, outs, mem);
   }
   if(!d) return;
-  if(second) eval_derivatives<true>(points, n_points, outs, mem);
-  else if(!score_map.is_empty()) eval_derivatives<false>(points, n_points, outs, mem);
+  if(log_layout()) {
+    if(second) eval_derivatives<true, true>(points, n_points, outs, mem);
+    else eval_derivatives<false, true>(points, n_points, outs, mem);
+  } else if(second) eval_derivatives<true, false>(points, n_points, outs, mem);
+  else if(!score_map.is_empty()) eval_derivatives<false, false>(points, n_points, outs, mem);
   else detail::weighted_moments(points, n_points, n_vars(), outs, outs + n_points*(1+p));
 }
 
-template<bool Hessian>
+template<bool Hessian, bool Log>
 void rescale_problem::eval_derivatives(double const *points, size_t n, double *out,
                                        simple_mem_stack<double> &mem) const {
   // Widen the conditional Hessian in place, before writing the new gradient.
@@ -280,7 +292,9 @@ void rescale_problem::eval_derivatives(double const *points, size_t n, double *o
   for(size_t row = 0; row < n; ++row) {
     auto gradient = [&](size_t j) -> double& { return out[row + n*(1+j)]; };
     auto H = [&](size_t i, size_t j) -> double& { return out[row + n*(1+d+i+j*d)]; };
-    if(!correction.is_empty()) {
+    if constexpr(Log) {
+      out[row] += log_ratio(points + row, n);
+    } else if(!correction.is_empty()) {
       double const ratio = std::exp(log_ratio(points + row, n));
       out[row] *= ratio;
       for(size_t j = 0; j < p; ++j) {
@@ -300,10 +314,10 @@ void rescale_problem::eval_derivatives(double const *points, size_t n, double *o
       for(size_t i = j; i < n_vars(); ++i, ++e) {
         double const w = i == j ? .5 : 1.;
         score[e] = w*(a[i]*a[j] - P(i,j));
-        gradient(p+e) = out[row]*score[e];
+        gradient(p+e) = Log ? score[e] : out[row]*score[e];
         if constexpr(Hessian) {
           for(size_t b = 0; b < p; ++b)
-            H(b,p+e) = H(p+e,b) = gradient(b)*score[e];
+            H(b,p+e) = H(p+e,b) = Log ? 0. : gradient(b)*score[e];
           // Differentiate the Gaussian score using dP = -P (dS) P.
           size_t f = 0;
           for(size_t l = 0; l <= j; ++l)
@@ -313,7 +327,8 @@ void rescale_problem::eval_derivatives(double const *points, size_t n, double *o
                 P(i,k)*P(j,l) + P(i,l)*P(j,k)
                 - (P(i,k)*a[l] + P(i,l)*a[k])*a[j]
                 - (P(j,k)*a[l] + P(j,l)*a[k])*a[i]);
-              H(p+e,p+f) = H(p+f,p+e) = out[row]*(curvature + score[e]*score[f]);
+              H(p+e,p+f) = H(p+f,p+e) =
+                Log ? curvature : out[row]*(curvature + score[e]*score[f]);
             }
         }
       }
@@ -403,7 +418,9 @@ inline void rescale_problem::post_process(double *res, simple_mem_stack<double> 
 template<bool comp_grad>
 rescale_shift_problem<comp_grad>::rescale_shift_problem
   (arma::mat const &Sigma, arma::vec const &m, integrand const &inner_problem):
-  m{m}, Sigma_chol{arma::chol(Sigma)}, inner_problem{inner_problem} {
+  integrand(inner_problem.log_layout()), m{m}, Sigma_chol{arma::chol(Sigma)}, inner_problem{inner_problem} {
+    if(comp_grad && log_layout() == likelihood_outputs::value_gradient_hessian)
+      throw std::invalid_argument("Mean and covariance derivatives require the gradient layout");
     if(n_out_inner < 1)
       throw std::invalid_argument("n_out_inner < 1");
     if(inner_problem.n_vars() != n_vars())
@@ -413,7 +430,20 @@ rescale_shift_problem<comp_grad>::rescale_shift_problem
   }
 
 template<bool comp_grad>
-void rescale_shift_problem<comp_grad>::eval
+void rescale_shift_problem<comp_grad>::eval(double const *x, size_t n, double *out,
+    simple_mem_stack<double> &mem) const {
+  if(log_layout()) return integrand::eval(x, n, out, mem);
+  evaluate(x, n, out, mem);
+}
+
+template<bool comp_grad>
+void rescale_shift_problem<comp_grad>::eval_log(double const *x, size_t n, double *out,
+    simple_mem_stack<double> &mem) const {
+  evaluate(x, n, out, mem);
+}
+
+template<bool comp_grad>
+void rescale_shift_problem<comp_grad>::evaluate
   (double const *points, size_t const n_points, double * __restrict__ outs,
    simple_mem_stack<double> &mem) const {
   simple_mem_stack<double>::scope scratch(mem);
@@ -435,12 +465,19 @@ void rescale_shift_problem<comp_grad>::eval
     for(size_t i = 0; i < n_points; ++i)
       us[i + j * n_points] += m[j];
 
-  simple_mem_stack<double>::scope callback_memory(mem);
-  inner_problem.eval(us, n_points, outs, mem);
+  {
+    simple_mem_stack<double>::scope callback_memory(mem);
+    if(log_layout()) inner_problem.eval_log(us, n_points, outs, mem);
+    else inner_problem.eval(us, n_points, outs, mem);
+  }
 
   if constexpr(comp_grad){
-    // compute the weighted points
-    double const * const integrands{outs};
+    // The common likelihood multiplier is applied after log evaluation.
+    double *integrands = outs;
+    if(log_layout()) {
+      integrands = mem.get(n_points);
+      std::fill_n(integrands, n_points, 1.);
+    }
     outs += n_points * n_out_inner;
     for(size_t j = 0; j < n_vars(); ++j)
       for(size_t i = 0; i < n_points; ++i)

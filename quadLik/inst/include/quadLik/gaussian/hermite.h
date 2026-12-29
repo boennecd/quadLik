@@ -17,7 +17,7 @@ namespace detail {
  * the integration inputs.
  */
 inline void integrate_rule
-  (double * __restrict__ res, hermite_rule_view const &ghq_data_in,
+  (likelihood_detail::rule_output res, hermite_rule_view const &ghq_data_in,
    integrand const &problem, simple_mem_stack<double> &mem,
    size_t const target_size = default_batch_size);
 
@@ -104,24 +104,24 @@ inline void visit_tensor_batches(hermite_rule_view const &ghq_data_in, size_t n_
   ghq_inner(n_vars, idx_fix, n_points, n_vars, points, weights, ghq_data_in, mem, visit);
 }
 
-inline void integrate_rule(double * __restrict__ res, hermite_rule_view const &rule, integrand const &problem,
+inline void integrate_rule(likelihood_detail::rule_output res, hermite_rule_view const &rule, integrand const &problem,
                 simple_mem_stack<double> &mem, size_t target_size) {
   auto const n_out = problem.n_out();
   if(n_out == 0) return;
   auto const n_vars = problem.n_vars();
   if(rule.n_nodes == 0 || n_vars == 0)
     throw std::invalid_argument("Supply at least one node and one variable");
-  std::fill_n(res, n_out, 0.);
+  quadLik::detail::batch_accumulator sum(res, problem);
   detail::visit_tensor_batches(rule, n_vars, n_out, mem, target_size,
     [&](double const *points, double const *weights, size_t n, double *outs) {
-      quadLik::detail::accumulate_batch(res, n_out, outs, n, points, weights, problem, mem);
+      sum.add(outs, n, points, weights, mem);
     });
-  problem.post_process(res, mem);
+  sum.finish(mem);
 }
 
 } // namespace detail
 
-inline void integrate_rule(double *out, prepared_hermite const &rule,
+inline void integrate_rule(likelihood_detail::rule_output out, prepared_hermite const &rule,
                            integrand const &problem, simple_mem_stack<double> &mem,
                            std::size_t target_size = default_batch_size) {
   detail::integrate_rule(out, {rule.nodes, rule.weights, rule.n_nodes},
@@ -133,7 +133,7 @@ struct hermite {
   int order;
 };
 
-inline void integrate_rule(double *out, hermite rule,
+inline void integrate_rule(likelihood_detail::rule_output out, hermite rule,
                            integrand const &problem, simple_mem_stack<double> &mem,
                            std::size_t target_size = default_batch_size) {
   integrate_rule(out, hermite_rule(rule.order), problem, mem, target_size);

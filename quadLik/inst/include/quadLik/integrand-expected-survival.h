@@ -32,7 +32,7 @@ public:
   size_t n_vars() const { return v_n_vars; }
   size_t n_out() const { return v_n_out; }
 
-  void eval
+  void eval_log
     (double const *points, size_t const n_points, double * __restrict__ outs,
      simple_mem_stack<double> &mem) const;
 

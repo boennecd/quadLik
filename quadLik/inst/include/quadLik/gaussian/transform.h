@@ -39,8 +39,7 @@ class adaptive_problem final : public integrand  {
   arma::mat C;
   /// the mode
   arma::vec mu;
-  /// the square root of the determinant of C^T.C
-  double sq_C_deter;
+  double log_jacobian = 0.;
 
 public:
   /// class used to find the mode
@@ -72,6 +71,8 @@ public:
   (double const *points, size_t const n_points, double * __restrict__ outs,
    simple_mem_stack<double> &mem) const;
 
+  void eval_log(double const *, size_t, double *, simple_mem_stack<double> &) const override;
+
   void post_process(double *res, simple_mem_stack<double> &mem) const;
 };
 
@@ -79,10 +80,10 @@ public:
  * Evaluate a conditional model under N(0, Sigma). The two-argument
  * constructor forwards all outputs and post-processing of the inner model.
  * Supply a likelihood layout to append the unique covariance parameters
- * in lower-triangle column order. The inner eval() must return raw values,
- * gradients and (for the Hessian layout) full column-major Hessians.
+ * in lower-triangle column order. The inner model supplies log derivatives
+ * in eval_log() or ordinary derivatives in eval().
  *
- * With a gradient and no reference, eval() stores weighted second moments.
+ * For ordinary gradients without a reference, eval() stores weighted second moments.
  * integrate() calls post_process() to convert them to covariance derivatives.
  * The Hessian and fixed-reference paths compute all derivatives at each node.
  *
@@ -98,11 +99,12 @@ class rescale_problem final : public integrand {
   arma::mat precision, score_map, correction;
   double offset = 0;
 
+  void evaluate(double const *, size_t, double *, simple_mem_stack<double> &) const;
   void set_layout(likelihood_outputs);
   void prepare_scores(arma::mat const &S, arma::mat const &reference);
   double *rescale(double const *, simple_mem_stack<double> &) const;
   double log_ratio(double const *, size_t, double *gradient = nullptr) const;
-  template<bool Hessian>
+  template<bool Hessian, bool Log>
   void eval_derivatives(double const *, size_t, double *, simple_mem_stack<double> &) const;
 
 public:
@@ -123,6 +125,8 @@ public:
   double log_integrand(double const *, simple_mem_stack<double> &) const override;
   double log_integrand_grad(double const *, double *, simple_mem_stack<double> &) const override;
   void log_integrand_hess(double const *, double *, simple_mem_stack<double> &) const override;
+  void eval_log(double const *, size_t, double *, simple_mem_stack<double> &) const override;
+
   void post_process(double *, simple_mem_stack<double> &) const override;
 };
 
@@ -148,6 +152,7 @@ class rescale_shift_problem final : public integrand  {
     v_n_out{comp_grad ? n_out_inner + v_n_vars + v_n_vars * (v_n_vars + 1) / 2
                       : n_out_inner};
 
+  void evaluate(double const *, size_t, double *, simple_mem_stack<double> &) const;
   double * rescale_center
     (double const *point, simple_mem_stack<double> &mem) const;
 
@@ -173,6 +178,8 @@ public:
   void log_integrand_hess
     (double const *point, double *hess,
      simple_mem_stack<double> &mem) const;
+
+  void eval_log(double const *, size_t, double *, simple_mem_stack<double> &) const override;
 
   void post_process(double *res, simple_mem_stack<double> &mem) const;
 };
