@@ -179,7 +179,7 @@ context("Joint likelihood derivatives") {
       auto h = quadLik::eval(second.product, points, mem);
       expect_true(g.n_cols == 4);
       expect_true(h.n_cols == 13);
-      expect_true(arma::approx_equal(g, h.head_cols(4), "absdiff", 1e-14));
+      expect_true(std::equal(g.begin(), g.end(), h.begin()));
       auto grad = integrate_at(first), joint = integrate_at(second);
       expect_true(grad.size() == 7);
       expect_true(joint.size() == 43);
@@ -282,6 +282,24 @@ context("Joint likelihood derivatives") {
       expect_true(small[0] == 0.);
       expect_true(small[1] == 3*tiny);
       expect_true(small[2] == 3*tiny);
+    }
+  }
+
+  test_that("opposite factor scales preserve all three log scores") {
+    // At u = 1 each factor exp(b*u) has score one. Multiplying the last
+    // two factors first would overflow or underflow for these coefficients.
+    simple_mem_stack<double> mem;
+    for(double b : {-460., 460.}) {
+      for(auto layout : {gradient, full}) {
+        exponential first({-b}, layout == full), other({b}, layout == full);
+        integrands::likelihood_product product({&first, &other, &other}, layout);
+        std::vector<double> raw(product.n_out());
+        double point = 1.;
+        product.eval(&point, 1, raw.data(), mem);
+        expect_true(std::abs(raw[0] / std::exp(b) - 1.) < 1e-13);
+        for(size_t j = 1; j <= 3; ++j)
+          expect_true(raw[j] == raw[0]);
+      }
     }
   }
 

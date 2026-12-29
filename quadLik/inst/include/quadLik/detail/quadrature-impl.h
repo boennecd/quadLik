@@ -17,20 +17,19 @@ inline likelihood_product::likelihood_product
     auto const width = p->n_out();
     parameters += likelihood_detail::parameter_count(width, layout);
     v_n_out = likelihood_detail::output_count(parameters, layout);
-    n_out_inner += width;
     n_outs.push_back(width);
   }
 }
 
-// Extend the product in place, keeping the final Hessian stride throughout.
-// Form mixed blocks before scaling the previous gradients. No divisions by
-// factor values are needed, even for zero contributions in the tails.
-inline void likelihood_product::eval_hessian(
+// Accumulate both layouts in factor order. Dividing by a factor or
+// multiplying the trailing factors first can lose representable gradients.
+template<bool Hessian>
+inline void likelihood_product::eval_product(
     double const *points, size_t n, double *out, simple_mem_stack<double> &mem) const {
-  auto const layout = likelihood_outputs::value_gradient_hessian;
-  size_t const d = likelihood_detail::parameter_count(v_n_out, layout);
+  constexpr auto layout = Hessian ? likelihood_outputs::value_gradient_hessian :
+                                    likelihood_outputs::value_gradient;
+  auto const d = likelihood_detail::parameter_count(v_n_out, layout);
   double *const gradient = out + n;
-  auto block = [&](size_t i, size_t j) { return gradient + n*(d + i + j*d); };
   std::fill_n(out, n, 1.);
   size_t offset = 0;
   for(size_t f = 0; f < problems.size(); ++f) {
@@ -41,22 +40,27 @@ inline void likelihood_product::eval_hessian(
       simple_mem_stack<double>::scope callback(mem);
       problems[f]->eval(points, n, factor, mem);
     }
-    for(size_t j = 0; j < offset; ++j)
-      for(size_t i = 0; i < offset; ++i)
-        for(size_t k = 0; k < n; ++k)
-          block(i,j)[k] *= factor[k];
+    if constexpr(Hessian) {
+      // Form the mixed blocks before scaling the previous gradients.
+      auto block = [&](size_t i, size_t j) { return gradient + n*(d + i + j*d); };
+      for(size_t j = 0; j < offset; ++j)
+        for(size_t i = 0; i < offset; ++i)
+          for(size_t k = 0; k < n; ++k)
+            block(i,j)[k] *= factor[k];
 
-    for(size_t j = 0; j < p; ++j) {
-      auto const gj = factor + n*(1+j);
-      for(size_t i = 0; i < offset; ++i)
-        for(size_t k = 0; k < n; ++k)
-          block(i,offset+j)[k] = block(offset+j,i)[k] = gradient[n*i+k]*gj[k];
-      for(size_t i = 0; i < p; ++i)
-        for(size_t k = 0; k < n; ++k)
-          block(offset+i,offset+j)[k] = out[k]*factor[n*(1+p+i+j*p)+k];
-      for(size_t k = 0; k < n; ++k)
-        gradient[n*(offset+j)+k] = out[k]*gj[k];
+      for(size_t j = 0; j < p; ++j) {
+        auto const gj = factor + n*(1+j);
+        for(size_t i = 0; i < offset; ++i)
+          for(size_t k = 0; k < n; ++k)
+            block(i,offset+j)[k] = block(offset+j,i)[k] = gradient[n*i+k]*gj[k];
+        for(size_t i = 0; i < p; ++i)
+          for(size_t k = 0; k < n; ++k)
+            block(offset+i,offset+j)[k] = out[k]*factor[n*(1+p+i+j*p)+k];
+      }
     }
+    for(size_t j = 0; j < p; ++j)
+      for(size_t k = 0; k < n; ++k)
+        gradient[n*(offset+j)+k] = out[k]*factor[n*(1+j)+k];
     for(size_t j = 0; j < offset; ++j)
       for(size_t k = 0; k < n; ++k)
         gradient[n*j+k] *= factor[k];
@@ -66,45 +70,10 @@ inline void likelihood_product::eval_hessian(
   }
 }
 
-inline void likelihood_product::eval
-  (double const *points, size_t const n_points, double * __restrict__ outs,
-   simple_mem_stack<double> &mem) const {
-  if(hessian) return eval_hessian(points, n_points, outs, mem);
-  simple_mem_stack<double>::scope scratch(mem);
-  // Multiply each gradient by the factors before it, then by those
-  // after it. Dividing the final product loses derivatives if it underflows.
-  std::fill_n(outs, n_points, 1.);
-  double *gradient = outs + n_points;
-  double *factor = mem.get(n_points * n_out_inner);
-  for(size_t f = 0; f < problems.size(); ++f) {
-    {
-      simple_mem_stack<double>::scope callback(mem);
-      problems[f]->eval(points, n_points, factor, mem);
-    }
-    for(size_t j = 1; j < n_outs[f]; ++j, gradient += n_points)
-      for(size_t k = 0; k < n_points; ++k)
-        gradient[k] = outs[k] * factor[j*n_points + k];
-    for(size_t k = 0; k < n_points; ++k)
-      outs[k] *= factor[k];
-    factor += n_points * n_outs[f];
-  }
-
-  if(problems.size() < 2) return;
-  // Reuse the last factor's value column for the running suffix product.
-  factor -= n_points * n_outs.back();
-  double *const suffix = factor;
-  gradient -= n_points * (n_outs.back() - 1);
-  for(size_t f = problems.size() - 1; f > 0; --f) {
-    factor -= n_points * n_outs[f-1];
-    for(size_t j = 1; j < n_outs[f-1]; ++j) {
-      gradient -= n_points;
-      for(size_t k = 0; k < n_points; ++k)
-        gradient[k] *= suffix[k];
-    }
-    if(f > 1)
-      for(size_t k = 0; k < n_points; ++k)
-        suffix[k] *= factor[k];
-  }
+inline void likelihood_product::eval(
+    double const *points, size_t n, double *out, simple_mem_stack<double> &mem) const {
+  if(hessian) eval_product<true>(points, n, out, mem);
+  else eval_product<false>(points, n, out, mem);
 }
 
 inline double likelihood_product::log_integrand

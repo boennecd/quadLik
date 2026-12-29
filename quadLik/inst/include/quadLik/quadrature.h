@@ -128,10 +128,11 @@ class likelihood_product final : public integrand  {
   std::vector<integrand const *> problems;
 
   std::vector<size_t> n_outs;
-  size_t v_n_vars = 0, v_n_out = 1, n_out_inner = 0;
+  size_t v_n_vars = 0, v_n_out = 1;
   bool hessian;
 
-  void eval_hessian(double const *points, size_t n, double *out,
+  template<bool Hessian>
+  void eval_product(double const *points, size_t n, double *out,
                     simple_mem_stack<double> &mem) const;
 
 public:
