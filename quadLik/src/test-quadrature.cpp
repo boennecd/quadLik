@@ -343,21 +343,24 @@ context("Reusable Gaussian transforms") {
     // At s = 1, g(b) = exp(-1000 - (b-1)^2/2), b = s*u, gives a
     // N(1/2, 1/2) posterior. GH3 integrates its first four moments exactly.
     auto const rule = hermite_rule(3);
+    simple_mem_stack<double> mem;
     auto score = [&](double log_sd) {
       double const s = std::exp(log_sd);
       arma::mat L(1,1);
       L[0] = std::sqrt(.5)/s;
       adaptive_transform const map(arma::vec{.5/s}, L);
-      double u[3], log_value[3];
-      map.apply(rule.nodes, 3, u, log_value);
-      for(size_t i = 0; i < 3; ++i) {
+      simple_mem_stack<double>::scope scratch(mem);
+      auto u = mem.get(rule.n_nodes*map.n_vars());
+      auto log_value = mem.get(rule.n_nodes);
+      map.apply(rule.nodes, rule.n_nodes, u, log_value);
+      for(size_t i = 0; i < rule.n_nodes; ++i) {
         double const b = s*u[i], r = b - 1.;
         expect_true(std::abs(b - (.5 + std::sqrt(.5)*rule.nodes[i])) < 1e-14);
         log_value[i] += -1000 - .5*r*r;
       }
-      double const peak = *std::max_element(log_value, log_value+3);
+      double const peak = *std::max_element(log_value, log_value+rule.n_nodes);
       double mass = 0., derivative = 0.;
-      for(size_t i = 0; i < 3; ++i) {
+      for(size_t i = 0; i < rule.n_nodes; ++i) {
         double const w = rule.weights[i]*std::exp(log_value[i] - peak);
         mass += w;
         derivative += w*(u[i]*u[i] - 1.);
