@@ -29,45 +29,92 @@ inline void likelihood_product::eval_product(
   constexpr auto layout = Hessian ? likelihood_outputs::value_gradient_hessian :
                                     likelihood_outputs::value_gradient;
   auto const d = likelihood_detail::parameter_count(v_n_out, layout);
-  double *const gradient = out + n;
   std::fill_n(out, n, 1.);
+  if(problems.empty() || !n) return;
+  simple_mem_stack<double>::scope scratch(mem);
+  auto const max_width = *std::max_element(n_outs.begin(), n_outs.end());
+  auto const factor = mem.get(n * max_width);
+
+  // Every intermediate term contains factor values and at most two
+  // derivatives. Allow a binary exponent from -255 to 255 for
+  // each derivative and 512 for the product of values. Carry individual
+  // binary exponents only if a partial product might go out of range.
+  auto const m = problems.size();
+  double lower = 1., upper = 1.;
+  auto needs_scaling = [&](size_t width) {
+    double lo = 1., hi = 1.;
+    for(size_t k = 0; k < n; ++k) {
+      double const x = std::abs(factor[k]);
+      if(x != 0.) lo = std::min(lo, x);
+      hi = std::max(hi, x);
+    }
+    if(lo < 0x1p-512 || hi > 0x1p512) return true;
+    lower *= lo;
+    upper *= hi;
+    return lower < 0x1p-512 || upper > 0x1p512 ||
+      std::any_of(factor+n, factor+n*width, [](double x) {
+        return std::abs(x) > 0x1p255 || (x != 0. && std::abs(x) < 0x1p-255);
+      });
+  };
+  double *powers = nullptr;
   size_t offset = 0;
-  for(size_t f = 0; f < problems.size(); ++f) {
-    simple_mem_stack<double>::scope scratch(mem);
+  for(size_t f = 0; f < m; ++f) {
     auto const p = likelihood_detail::parameter_count(n_outs[f], layout);
-    auto const factor = mem.get(n * n_outs[f]);
     {
       simple_mem_stack<double>::scope callback(mem);
       problems[f]->eval(points, n, factor, mem);
     }
+    if(!powers && m > 2 && f+1 < m && needs_scaling(n_outs[f])) {
+      powers = mem.get(n*v_n_out);
+      std::fill_n(powers, n*v_n_out, 0.);
+    }
+
+    // Each new column is one previous column times one factor column.
+    auto multiply = [&](size_t dest, size_t prev, size_t input) {
+      dest *= n;
+      prev *= n;
+      input *= n;
+      if(!powers) {
+        for(size_t k = 0; k < n; ++k)
+          out[dest+k] = out[prev+k]*factor[input+k];
+      } else {
+        for(size_t k = 0; k < n; ++k) {
+          int a = 0, b = 0;
+          out[dest+k] = std::frexp(out[prev+k], &a)*std::frexp(factor[input+k], &b);
+          powers[dest+k] = powers[prev+k] + a + b;
+        }
+      }
+    };
     if constexpr(Hessian) {
       // Form the mixed blocks before scaling the previous gradients.
-      auto block = [&](size_t i, size_t j) { return gradient + n*(d + i + j*d); };
+      auto block = [&](size_t i, size_t j) { return 1 + d + i + j*d; };
       for(size_t j = 0; j < offset; ++j)
         for(size_t i = 0; i < offset; ++i)
-          for(size_t k = 0; k < n; ++k)
-            block(i,j)[k] *= factor[k];
+          multiply(block(i,j), block(i,j), 0);
 
       for(size_t j = 0; j < p; ++j) {
-        auto const gj = factor + n*(1+j);
-        for(size_t i = 0; i < offset; ++i)
-          for(size_t k = 0; k < n; ++k)
-            block(i,offset+j)[k] = block(offset+j,i)[k] = gradient[n*i+k]*gj[k];
+        for(size_t i = 0; i < offset; ++i) {
+          auto const src = block(i,offset+j), dest = block(offset+j,i);
+          multiply(src, 1+i, 1+j);
+          std::copy_n(out+n*src, n, out+n*dest);
+          if(powers) std::copy_n(powers+n*src, n, powers+n*dest);
+        }
         for(size_t i = 0; i < p; ++i)
-          for(size_t k = 0; k < n; ++k)
-            block(offset+i,offset+j)[k] = out[k]*factor[n*(1+p+i+j*p)+k];
+          multiply(block(offset+i,offset+j), 0, 1+p+i+j*p);
       }
     }
     for(size_t j = 0; j < p; ++j)
-      for(size_t k = 0; k < n; ++k)
-        gradient[n*(offset+j)+k] = out[k]*factor[n*(1+j)+k];
+      multiply(1+offset+j, 0, 1+j);
     for(size_t j = 0; j < offset; ++j)
-      for(size_t k = 0; k < n; ++k)
-        gradient[n*j+k] *= factor[k];
-    for(size_t k = 0; k < n; ++k)
-      out[k] *= factor[k];
+      multiply(1+j, 1+j, 0);
+    multiply(0, 0, 0);
     offset += p;
   }
+  // A nonzero product of two frexp fractions is in [0.25, 1) in magnitude.
+  // Exponents beyond these limits already imply underflow or overflow.
+  if(powers)
+    for(size_t k = 0; k < n*v_n_out; ++k)
+      out[k] = std::ldexp(out[k], static_cast<int>(std::clamp(powers[k], -2048., 2048.)));
 }
 
 inline void likelihood_product::eval(

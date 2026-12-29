@@ -303,6 +303,27 @@ context("Joint likelihood derivatives") {
     }
   }
 
+  test_that("intermediate products can overflow or underflow before the last factor") {
+    // exp(b*u) twice and exp(-b*u) once give exp(b*u). At u = 4,
+    // exp(2*b*u) fits in a double but its derivatives overflow.
+    // At u = -5 the same partial product underflows.
+    simple_mem_stack<double> mem;
+    double const b = 511.5 * std::log(2.) / 4.;
+    arma::mat const points = arma::vec{4., 0., -5.};
+    for(auto layout : {gradient, full}) {
+      exponential a({b}, layout == full), c({-b}, layout == full);
+      integrands::likelihood_product product({&a, &a, &c}, layout);
+      auto raw = quadLik::eval(product, points, mem);
+      for(size_t i = 0; i < points.n_rows; ++i) {
+        double const u = points[i], value = std::exp(b*u);
+        for(size_t j = 0; j < raw.n_cols; ++j) {
+          double const expected = j == 0 ? 1. : j <= 3 ? u : u*u;
+          expect_true(std::abs(raw(i,j)/value - expected) < 1e-12);
+        }
+      }
+    }
+  }
+
   test_that("gradient and Hessian layouts use the same unique covariance entries") {
     exponential term({.2, -.15}, false);
     arma::mat const S{{.7, -.1}, {-.1, .6}};
