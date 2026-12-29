@@ -8,6 +8,12 @@
 
 using namespace quadLik;
 
+// Rcpp 1.1.2 registers the routines but still permits calls by name.
+// [[Rcpp::init]]
+void require_registered_symbols(DllInfo *dll) {
+  R_forceSymbols(dll, TRUE);
+}
+
 static simple_mem_stack<double> R_mem;
 
 static arma::vec integrate_scaled(integrand const &problem, SEXP r_order,
