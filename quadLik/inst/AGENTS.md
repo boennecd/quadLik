@@ -106,39 +106,38 @@ Compare rules at the same accuracy. Refine the order or level until each
 requested output stabilizes. For a sign-changing integrand, use a fixed rule
 unless a smooth positive component can guide adaptation.
 
-## Read individual nodes and weights
+## Save points and contributions for later use
 
-If a few sums do not suffice, use `quadLik::gaussian::for_each_batch()`.
-For example, an EM update can reuse the same posterior at many trial
-values of a parameter. Choose one of these calls for your callback.
+If later calculations need individual points, use `save_contributions()`
+with `quadLik::integrate()`. For example, an EM algorithm can reuse the
+same posterior for many trial values of a parameter.
 
 ```cpp
-using namespace quadLik::gaussian;
-quadLik::simple_mem_stack<double> workspace;
-for_each_batch(hermite{15}, dimension, workspace, visit, 128);
-
-auto grid = make_genz_keister_grid(dimension, 5, 128);
-for_each_batch(grid, visit);
+auto const d = problem.n_vars();
+auto const n = quadLik::n_points(rule, d);
+std::vector<double> points(n*d), mass(n);
+auto sums = quadLik::integrate(rule, problem, workspace,
+                               quadLik::save_contributions(0, points, mass));
 ```
 
-You can also pass `hermite_rule(15)` or dereference a cached grid handle.
-The tensor rule generates one batch at a time. Each batch contains at least
-one full axis, even if the order exceeds the target size. The sparse rule
-reads the stored batches directly.
+The first argument selects a zero-based output column. For existing
+buffers, use `save_contributions(0, x, x_size, w, w_size)` with sizes in
+doubles. Supply separate buffers for the points, contributions and sums.
+You can reuse them after you finish with the results.
 
-In `visit(node_batch const &batch)`, read coordinate j of row i from
-`batch.points[i + j*batch.n_points]` and its weight from `batch.weights[i]`.
-There are `batch.n_vars` columns. Use the actual row count in the last batch.
-Copy any data you need after the callback returns. With the same rule,
-dimension and batch size, `batch.offset + i` gives the same zero-based
-point index on each pass, in the order used by `integrate()`.
+- Read coordinate j of point i from `points[i + j*n]`. These are the
+  coordinates the model received after any adaptation, scaling and shift.
+- `mass[i]` includes the rule weight and all corrections to the selected
+  output. Its sum over i gives the raw integral before `post_process()`.
+  The call returns the usual processed sums. To get the original rule
+  weights, integrate a constant one without transformations.
+- For a likelihood in column zero, divide the masses by their positive,
+  finite sum to get posterior weights. Keep the signs of sparse weights.
+  Hold both the points and posterior weights fixed throughout the M-step.
 
-The nodes and weights describe the standard normal rule before covariance
-transformations or adaptation. Apply any required transformations and
-weight corrections yourself. For fixed quadrature, multiply each weight by
-the conditional likelihood. Keep the signs of sparse weights. Check that
-the sum of the products is positive and finite. Divide each product by
-this sum to get the posterior weights.
+The buffers use `n*(d+1)` doubles per subject. Changing the internal batch
+size does not reduce this storage. For repeated sparse integrations,
+pass a prepared grid or dereference a cached grid handle.
 
 ## Plan each cluster before you integrate
 

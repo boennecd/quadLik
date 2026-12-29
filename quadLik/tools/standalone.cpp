@@ -48,19 +48,16 @@ int main() {
   gaussian::rescale_problem model(covariance, term);
   gaussian::adaptive_problem adaptive(model, mem);
   auto const grid = gaussian::make_genz_keister_grid(2, 16);
-  // Independent standard normals have E[X^2 Y^2] = 1.
-  double moment = 0;
-  auto accumulate = [&](gaussian::node_batch const &batch) {
-    for(size_t i = 0; i < batch.n_points; ++i) {
-      double const xy = batch.points[i] * batch.points[i + batch.n_points];
-      moment += batch.weights[i] * xy * xy;
-    }
+  // Keep the transformed coordinates and the contribution to the likelihood.
+  auto check_points = [&](auto const &rule) {
+    auto const n = n_points(rule, model.n_vars());
+    std::vector<double> points(n * model.n_vars()), mass(n);
+    auto result = integrate(rule, adaptive, mem, save_contributions(0, points, mass));
+    double sum = 0;
+    for(size_t i = 0; i < n; ++i) sum += mass[i];
+    return std::abs(sum - result[0]) < 1e-12;
   };
-  gaussian::for_each_batch(grid, accumulate);
-  if(!(std::abs(moment - 1.) < 1e-12)) return 1;
-  moment = 0;
-  gaussian::for_each_batch(gaussian::hermite{4}, 2, mem, accumulate);
-  if(!(std::abs(moment - 1.) < 1e-12)) return 1;
+  if(!check_points(grid) || !check_points(gaussian::hermite{8})) return 1;
 
   // The second column is -0.5 times the first. For v ~ N(0, 0.085),
   // integrate S(0.8 | log scale = -0.2 + v) * f(1.1 | log scale = 0.1 - v/2).

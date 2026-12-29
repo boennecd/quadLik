@@ -3,24 +3,10 @@
 #define QUADLIK_GAUSSIAN_HERMITE_H
 
 #include "hermite-rule.h"
-#include "node-batch.h"
 #include "../detail/accumulate-batch.h"
 
 namespace quadLik::gaussian {
 namespace detail {
-
-/**
- * performs Gauss-Hermite quadrature. The target_size is the maximum number of
- * integrands to simultaneously process. However, at least the number of
- * quadrature nodes is simultaneously processed.
- *
- * The result buffer must hold problem.n_out() values and be disjoint from
- * the integration inputs.
- */
-inline void integrate_rule
-  (double * __restrict__ res, hermite_rule_view const &ghq_data_in,
-   integrand const &problem, simple_mem_stack<double> &mem,
-   size_t const target_size = default_batch_size);
 
 // Recursive functions for tensor quadrature.
 inline void ghq_fill_fixed
@@ -105,8 +91,12 @@ inline void visit_tensor_batches(hermite_rule_view const &ghq_data_in, size_t n_
   ghq_inner(n_vars, idx_fix, n_points, n_vars, points, weights, ghq_data_in, mem, visit);
 }
 
-inline void integrate_rule(double * __restrict__ res, hermite_rule_view const &rule, integrand const &problem,
-                simple_mem_stack<double> &mem, size_t target_size) {
+// Include at least one full axis. As before, only include another axis
+// if the resulting number of rows is strictly below the target size.
+template<class Writer = std::nullptr_t>
+inline void integrate_rule(double * __restrict__ res, hermite_rule_view const &rule,
+                           integrand const &problem, simple_mem_stack<double> &mem,
+                           size_t target_size = default_batch_size, Writer writer = nullptr) {
   auto const n_out = problem.n_out();
   if(n_out == 0) return;
   auto const n_vars = problem.n_vars();
@@ -115,7 +105,7 @@ inline void integrate_rule(double * __restrict__ res, hermite_rule_view const &r
   std::fill_n(res, n_out, 0.);
   detail::visit_tensor_batches(rule, n_vars, n_out, mem, target_size,
     [&](double const *points, double const *weights, size_t n, double *outs) {
-      quadLik::detail::accumulate_batch(res, n_out, outs, n, points, weights, problem, mem);
+      quadLik::detail::accumulate_batch(res, n_out, outs, n, points, weights, problem, mem, writer);
     });
   problem.post_process(res, mem);
 }
@@ -134,47 +124,47 @@ struct hermite {
   int order;
 };
 
-/// Generate one tensor batch at a time for visit(node_batch). As in
-/// integrate(), each batch has at least one full axis (rule.n_nodes rows).
-/// Each additional axis must keep the row count strictly below target_size.
-/// Supply 1 to 512 variables and a positive target size.
-/// Use a separate workspace per worker. The callback may use this workspace
-/// for scratch and must leave its own marks balanced.
-template<class Visit>
-inline void for_each_batch(prepared_hermite const &rule, size_t n_vars,
-                           simple_mem_stack<double> &mem, Visit &&visit,
-                           size_t target_size = default_batch_size) {
-  if(n_vars == 0 || n_vars > 512 || target_size == 0)
-    throw std::invalid_argument("Supply 1 to 512 variables and a positive batch size");
-  // Bound both the next axis product in the kernel and the scratch allocation.
-  size_t const max_rows = std::max(rule.n_nodes, target_size);
-  if(max_rows > std::numeric_limits<size_t>::max() / rule.n_nodes ||
-     max_rows > std::vector<double>().max_size() / (1 + n_vars))
-    throw std::length_error("Hermite batch exceeds supported dimensions");
-
-  size_t offset = 0;
-  // No integrand outputs are needed for a read-only traversal.
-  detail::visit_tensor_batches({rule.nodes, rule.weights, rule.n_nodes}, n_vars, 0,
-    mem, target_size, [&](double const *x, double const *w, size_t n, double *) {
-      if(n > std::numeric_limits<size_t>::max() - offset)
-        throw std::length_error("Hermite point count exceeds supported dimensions");
-      simple_mem_stack<double>::scope callback_memory(mem);
-      visit(node_batch{x, w, n, n_vars, offset});
-      offset += n;
-    });
+inline size_t rule_point_count(hermite rule, size_t dimension) {
+  if(rule.order < 1 || !dimension || dimension > 512)
+    throw std::invalid_argument("Supply a positive Hermite order and 1 to 512 variables");
+  size_t const order = rule.order;
+  size_t count = 1;
+  for(size_t j = 0; j < dimension; ++j) {
+    if(count > std::numeric_limits<size_t>::max() / order)
+      throw std::length_error("Too many Hermite points");
+    count *= order;
+  }
+  return count;
 }
 
-/// Select the tensor rule by order.
-template<class Visit>
-inline void for_each_batch(hermite rule, size_t n_vars, simple_mem_stack<double> &mem,
-                           Visit &&visit, size_t target_size = default_batch_size) {
-  for_each_batch(hermite_rule(rule.order), n_vars, mem, visit, target_size);
+inline size_t rule_point_count(prepared_hermite const &rule, size_t dimension) {
+  return rule_point_count(hermite{static_cast<int>(rule.n_nodes)}, dimension);
+}
+
+inline void integrate_rule(double *out, prepared_hermite const &rule,
+                           integrand const &problem, simple_mem_stack<double> &mem,
+                           contribution_writer &writer, size_t target_size = default_batch_size) {
+  if(!target_size || target_size > std::numeric_limits<int>::max() ||
+     problem.n_out() > std::numeric_limits<int>::max())
+    throw std::invalid_argument("Invalid Hermite batch size or output count");
+  size_t const max_rows = std::max(rule.n_nodes, target_size);
+  if(max_rows > std::numeric_limits<size_t>::max() / rule.n_nodes ||
+     max_rows > std::vector<double>().max_size() / (1 + problem.n_vars() + problem.n_out()))
+    throw std::length_error("Hermite batch exceeds supported dimensions");
+  detail::integrate_rule(out, {rule.nodes, rule.weights, rule.n_nodes},
+                         problem, mem, target_size, &writer);
 }
 
 inline void integrate_rule(double *out, hermite rule,
                            integrand const &problem, simple_mem_stack<double> &mem,
                            std::size_t target_size = default_batch_size) {
   integrate_rule(out, hermite_rule(rule.order), problem, mem, target_size);
+}
+
+inline void integrate_rule(double *out, hermite rule,
+                           integrand const &problem, simple_mem_stack<double> &mem,
+                           contribution_writer &writer, size_t target_size = default_batch_size) {
+  integrate_rule(out, hermite_rule(rule.order), problem, mem, writer, target_size);
 }
 
 } // namespace quadLik::gaussian

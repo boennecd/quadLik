@@ -2,6 +2,6 @@
 
 This is the first release of quadLik.
 
-* In C++, use `quadLik::gaussian::for_each_batch()` to read standard normal
-  nodes and weights for tensor Gauss-Hermite rules and prepared Genz-Keister
-  grids. The batch offset identifies points on repeated passes.
+* In C++, use `quadLik::n_points()` to size your buffers. Pass
+  `quadLik::save_contributions()` to `quadLik::integrate()` to save the
+  transformed points and their weighted contributions to one output.

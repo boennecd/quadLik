@@ -3,7 +3,6 @@
 #define QUADLIK_GENZ_KEISTER_H
 
 #include "../detail/accumulate-batch.h"
-#include "node-batch.h"
 #include <limits>
 #include "detail/genz-keister-data.h"
 #include <array>
@@ -22,14 +21,9 @@ inline void check_sparse_batch(size_t dim, size_t outputs, size_t target_size) {
 } // namespace detail
 
 class genz_keister_grid;
-/// Visit the stored batches without copying the grid. Keep the grid alive
-/// and unchanged until the last call to visit(node_batch) returns.
-template<class Visit>
-inline void for_each_batch(genz_keister_grid const &grid, Visit &&visit);
-
 /// Write n_out() values to a result buffer disjoint from the integration inputs.
-inline void integrate_rule(double * __restrict__ res, genz_keister_grid const &grid, integrand const &problem,
-                simple_mem_stack<double> &mem);
+inline void integrate_rule(double *out, genz_keister_grid const &grid,
+                           integrand const &problem, simple_mem_stack<double> &mem);
 
 /// Owns the standardized nodes and signed weights for repeated integrations.
 class genz_keister_grid {
@@ -45,50 +39,56 @@ public:
     return sizeof(*this) + (points.capacity() + weights.capacity()) * sizeof(double);
   }
 
-  template<class Visit>
-  friend void for_each_batch(genz_keister_grid const &grid, Visit &&visit) {
-    for(size_t start = 0; start < grid.n_points();) {
-      size_t const n = std::min(grid.batch_size, grid.n_points() - start);
-      visit(node_batch{grid.points.data() + start * grid.dimension,
-                       grid.weights.data() + start, n, grid.dimension, start});
-      start += n;
-    }
+  friend size_t rule_point_count(genz_keister_grid const &grid, size_t dim) {
+    if(dim != grid.dimension)
+      throw std::invalid_argument("Genz-Keister grid dimension differs from the problem");
+    return grid.n_points();
   }
 
-  friend void integrate_rule(double * __restrict__ res, genz_keister_grid const &grid,
-                  integrand const &problem, simple_mem_stack<double> &mem) {
-    if(problem.n_vars() != grid.dimension)
-      throw std::invalid_argument("Genz-Keister grid dimension differs from the problem");
+private:
+  template<class Writer>
+  void integrate_grid(double * __restrict__ res, integrand const &problem,
+                      simple_mem_stack<double> &mem, Writer writer) const {
+    rule_point_count(*this, problem.n_vars());
     size_t const outputs = problem.n_out();
     if(outputs == 0)
       return;
-    size_t const capacity = std::min(grid.batch_size, grid.n_points());
-    detail::check_sparse_batch(grid.dimension, outputs, capacity);
+    size_t const capacity = std::min(batch_size, n_points());
+    detail::check_sparse_batch(dimension, outputs, capacity);
     double *outs = mem.get(capacity * outputs);
     std::fill_n(res, outputs, 0.);
-    for_each_batch(grid, [&](node_batch const &batch) {
-      quadLik::detail::accumulate_batch(res, outputs, outs, batch.n_points,
-                                        batch.points, batch.weights, problem, mem);
-    });
+    for(size_t start = 0; start < n_points();) {
+      size_t const n = std::min(capacity, n_points() - start);
+      // Each batch directly views the next contiguous block of stored coordinates.
+      quadLik::detail::accumulate_batch(res, outputs, outs, n, points.data() + start * dimension,
+                                        weights.data() + start, problem, mem, writer);
+      start += n;
+    }
     problem.post_process(res, mem);
+  }
+
+  friend void integrate_rule(double *out, genz_keister_grid const &grid,
+                             integrand const &problem, simple_mem_stack<double> &mem) {
+    grid.integrate_grid(out, problem, mem, nullptr);
+  }
+
+  friend void integrate_rule(double *out, genz_keister_grid const &grid,
+                             integrand const &problem, simple_mem_stack<double> &mem,
+                             contribution_writer &writer) {
+    grid.integrate_grid(out, problem, mem, &writer);
   }
 };
 
-/// Construct the nested normal-weight Smolyak rule of level 1..16.
-/// The returned grid owns its standard-normal nodes and signed weights.
-/// Pass it to integrate() to integrate another problem of the same dimension.
-inline genz_keister_grid make_genz_keister_grid(size_t dim, size_t level, size_t target_size = default_batch_size) {
-  detail::check_sparse_batch(dim, 1, target_size);
+namespace detail {
+inline size_t sparse_point_count(size_t dim, size_t level) {
   if(level == 0 || level > 16)
     throw std::invalid_argument("Genz-Keister levels must be in 1 through 16");
   size_t const budget = level - 1;
-  genz_keister_grid grid(dim, target_size);
-  using namespace detail;
 
   // Count each point at its birth level. Bound the allocation before traversal.
   std::array<size_t, 16> count{};
   count.fill(1);
-  size_t const limit = grid.points.max_size() / dim;
+  size_t const limit = std::vector<double>().max_size() / dim;
   for(size_t axis = 0; axis < dim; ++axis) {
     auto const previous = count;
     for(size_t q = 0; q <= budget; ++q) {
@@ -101,7 +101,20 @@ inline genz_keister_grid make_genz_keister_grid(size_t dim, size_t level, size_t
       }
     }
   }
-  grid.weights.resize(count[budget]);
+  return count[budget];
+}
+} // namespace detail
+
+/// Construct the nested normal-weight Smolyak rule of level 1..16.
+/// The returned grid owns its standard-normal nodes and signed weights.
+/// Pass it to integrate() to integrate another problem of the same dimension.
+inline genz_keister_grid make_genz_keister_grid(size_t dim, size_t level, size_t target_size = default_batch_size) {
+  detail::check_sparse_batch(dim, 1, target_size);
+  size_t const total = detail::sparse_point_count(dim, level);
+  size_t const budget = level - 1;
+  genz_keister_grid grid(dim, target_size);
+  using namespace detail;
+  grid.weights.resize(total);
   grid.points.resize(dim * grid.weights.size());
 
   // Smolyak sums products of one-dimensional differences whose costs fit
@@ -193,11 +206,23 @@ struct genz_keister {
   std::size_t level;
 };
 
+inline size_t rule_point_count(genz_keister rule, size_t dim) {
+  detail::check_sparse_batch(dim, 1, 1);
+  return detail::sparse_point_count(dim, rule.level);
+}
+
 inline void integrate_rule(double *out, genz_keister rule,
                            integrand const &problem, simple_mem_stack<double> &mem,
                            std::size_t target_size = default_batch_size) {
   auto const grid = make_genz_keister_grid(problem.n_vars(), rule.level, target_size);
   integrate_rule(out, grid, problem, mem);
+}
+
+inline void integrate_rule(double *out, genz_keister rule,
+                           integrand const &problem, simple_mem_stack<double> &mem,
+                           contribution_writer &writer, size_t target_size = default_batch_size) {
+  auto const grid = make_genz_keister_grid(problem.n_vars(), rule.level, target_size);
+  integrate_rule(out, grid, problem, mem, writer);
 }
 
 } // namespace quadLik::gaussian
