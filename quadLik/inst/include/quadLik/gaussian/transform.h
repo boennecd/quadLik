@@ -36,9 +36,14 @@ class mode_problem final : public PSQN::problem {
   PSQN::psqn_uint const v_n_vars = problem.n_vars();
 
 public:
-  mode_problem(integrand const &problem, simple_mem_stack<double> &mem);
+  // Require an lvalue before converting a holder to its integrand reference.
+  template<class T, std::enable_if_t<std::is_lvalue_reference_v<T>, int> = 0>
+  mode_problem(T &&value, simple_mem_stack<double> &mem):
+    problem(likelihood_detail::as_integrand(value)), mem(mem) {}
 
-  mode_problem(integrand const &&, simple_mem_stack<double> &) = delete;
+  template<class T>
+  mode_problem(std::reference_wrapper<T> value, simple_mem_stack<double> &mem):
+    mode_problem(value.get(), mem) {}
 
   PSQN::psqn_uint size() const { return v_n_vars; }
   double func(double const *val);

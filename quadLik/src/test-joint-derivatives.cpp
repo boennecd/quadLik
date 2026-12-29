@@ -153,8 +153,38 @@ context("Joint likelihood derivatives") {
     auto moved = std::move(adapted);
     auto value = integrate(hermite{4}, moved, mem);
     expect_true(std::abs(value[0] - std::exp(.045)) < 1e-13);
-    static_assert(!std::is_constructible_v<adaptive_problem::mode_problem,
-                  exponential&&, simple_mem_stack<double>&>);
+    struct holder {
+      exponential term{arma::vec{.3}};
+      operator integrand const &() const { return term; }
+    };
+    using mode = adaptive_problem::mode_problem;
+    using workspace = simple_mem_stack<double> &;
+    static_assert(!std::is_constructible_v<mode, exponential&&, workspace>);
+    static_assert(!std::is_constructible_v<mode, holder&&, workspace>);
+    static_assert(!std::is_constructible_v<mode, holder const&&, workspace>);
+    static_assert(std::is_constructible_v<mode, holder&, workspace>);
+    static_assert(std::is_constructible_v<mode, holder const&, workspace>);
+  }
+
+  test_that("a vector can relocate models with move-only runtime factors") {
+    simple_mem_stack<double> mem;
+    arma::mat S(1, 1, arma::fill::ones);
+    auto verify = [&](auto factors) {
+      auto product = integrands::likelihood_product(full, std::move(factors));
+      rescale_problem model(S, std::move(product), full);
+      static_assert(!std::is_copy_constructible_v<decltype(model)>);
+      std::vector<decltype(model)> models;
+      models.push_back(std::move(model));
+      models.reserve(models.capacity() + 1);
+      auto value = integrate(hermite{12}, models.front(), mem);
+      expect_true(std::abs(value[0] - std::exp(.045)) < 1e-13);
+    };
+    std::vector<move_only> values;
+    values.emplace_back(arma::vec{.3});
+    verify(std::move(values));
+    std::vector<std::unique_ptr<integrand>> pointers;
+    pointers.push_back(std::make_unique<exponential>(arma::vec{.3}));
+    verify(std::move(pointers));
   }
 
   test_that("copies retain values and explicit references follow their factors") {

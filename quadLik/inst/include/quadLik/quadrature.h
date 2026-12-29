@@ -139,8 +139,20 @@ struct factor_list {
   }
 };
 
+// std::vector declares a copy constructor even for move-only elements.
+// Propagate the element constraint so an outer vector can move the model.
+template<bool Copyable>
+struct factor_copy {};
+
+template<>
+struct factor_copy<false> {
+  factor_copy() = default;
+  factor_copy(factor_copy const &) = delete;
+  factor_copy(factor_copy &&) = default;
+};
+
 template<class T>
-struct factor_list<std::vector<T>> {
+struct factor_list<std::vector<T>> : factor_copy<std::is_copy_constructible_v<T>> {
   std::vector<T> values;
   std::vector<size_t> widths;
 

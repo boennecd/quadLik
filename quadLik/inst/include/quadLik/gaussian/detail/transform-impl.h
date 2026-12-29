@@ -5,10 +5,6 @@
 
 namespace quadLik::gaussian {
 
-inline mode_problem::mode_problem
-  (integrand const &problem, simple_mem_stack<double> &mem):
-  problem{problem}, mem{mem} { }
-
 inline double mode_problem::func(double const *val){
   double out{};
   for(PSQN::psqn_uint i = 0; i < size(); ++i)
