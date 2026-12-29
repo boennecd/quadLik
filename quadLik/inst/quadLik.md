@@ -207,8 +207,8 @@ locally, save it as `poisson.cpp`.
 // [[Rcpp::depends(quadLik, psqn, RcppArmadillo)]]
 
 class poisson_cluster final : public quadLik::arma_integrand {
-  const arma::vec y, fixed;
-  const arma::mat X, Z;
+  arma::vec y, fixed;
+  arma::mat X, Z;
   const double log_factorial;
   const bool derivatives;
 
@@ -278,7 +278,7 @@ protected:
 std::vector<double> integrate_cluster(const quadLik::integrand &cluster,
                                       const arma::mat &Sigma, int k, bool nested,
                                       bool adaptive, quadLik::simple_mem_stack<double> &workspace) {
-  const quadLik::gaussian::rescale_problem problem(Sigma, cluster);
+  const quadLik::gaussian::rescale_problem problem(Sigma, std::cref(cluster));
   auto integrate = [&](const quadLik::integrand &model) {
     using namespace quadLik::gaussian;
     if (nested)
@@ -286,7 +286,7 @@ std::vector<double> integrate_cluster(const quadLik::integrand &cluster,
     return quadLik::integrate(hermite{k}, model, workspace);
   };
   if (adaptive) {
-    const quadLik::gaussian::adaptive_problem adapted(problem, workspace);
+    const quadLik::gaussian::adaptive_model adapted(std::cref(problem), workspace);
     return integrate(adapted);
   }
   return integrate(problem);
@@ -310,8 +310,8 @@ bool check_poisson_derivatives(
     const arma::vec &beta, const arma::vec &y,
     const arma::mat &X, const arma::mat &Z, const arma::mat &Sigma) {
   quadLik::simple_mem_stack<double> workspace;
-  const poisson_cluster cluster(beta, y, X, Z, false);
-  const quadLik::gaussian::rescale_problem problem(Sigma, cluster);
+  const quadLik::gaussian::rescale_problem problem(
+    Sigma, poisson_cluster(beta, y, X, Z, false));
   const auto result = quadLik::gaussian::check_adaptive_derivatives(
     problem, {{0., 0., 0.}, {0.5, -0.4, 0.2}}, workspace);
   return result.passed();
@@ -362,8 +362,10 @@ Sigma <- matrix(data = c(0.7, 0.16, -0.1,
 ```
 
 `quadLik::gaussian::rescale_problem` applies the covariance.
-`quadLik::gaussian::adaptive_problem` uses the derivatives to find the
-mode and scale the rule around it.
+`quadLik::gaussian::adaptive_model` uses the derivatives to find the
+mode and scale the rule around it. In `integrate_cluster()`, both models
+live until the call finishes. Here `std::cref` lets the wrappers use
+them without copying them.
 
 Choose the grid and adaptation separately. By default, `k` is the number
 of Gauss–Hermite nodes per dimension. With `nested = TRUE`, `k` is the
@@ -438,8 +440,8 @@ Omit the points after `workspace` to check only the integrated
 derivatives. Use this default when you estimate the covariance with
 `rescale_problem(S, cluster, layout)`. For each trial parameter vector,
 `make_problem` builds the model and `integrate_at` integrates it. For
-adaptive quadrature, construct `adaptive_problem` for each trial model.
-It finds the mode and adjusts the spread of the nodes automatically.
+adaptive quadrature, construct `adaptive_model` for each trial model. It
+finds the mode and adjusts the spread of the nodes automatically.
 Increase the order until the derivatives stabilize.
 
 ``` r
@@ -468,7 +470,7 @@ checks
 timing[["elapsed"]]
 ```
 
-    ## [1] 1.266
+    ## [1] 1.545
 
 Each row shows the results for one coefficient vector. The last number
 gives the elapsed time in seconds for all six checks. If a check fails,
@@ -658,8 +660,8 @@ std::vector<double> logit_example(const arma::mat &eta, const arma::mat &Sigma,
                                   const arma::uvec &category, int k, bool nested) {
   quadLik::simple_mem_stack<double> mem;
   quadLik::mixed_mult_logit_term<true> term(eta, category);
-  quadLik::gaussian::rescale_problem model(Sigma, term);
-  quadLik::gaussian::adaptive_problem adapted(model, mem);
+  quadLik::gaussian::rescale_problem model(Sigma, std::move(term));
+  quadLik::gaussian::adaptive_model adapted(std::move(model), mem);
   using namespace quadLik::gaussian;
   if (nested)
     return quadLik::integrate(genz_keister_cached{static_cast<std::size_t>(k)}, adapted, mem);
@@ -710,11 +712,11 @@ data.frame(rule = c("Tensor", "Genz–Keister"), order_or_level = c(order, level
 ```
 
     ##           rule order_or_level points max_gradient_error median_us
-    ## 1       Tensor              6   7776       9.992947e-08  1290.469
-    ## 2 Genz–Keister              7   2033       4.850810e-08   377.481
+    ## 1       Tensor              6   7776       9.992947e-08  2261.389
+    ## 2 Genz–Keister              7   2033       4.850810e-08   652.098
 
 Both rules meet the gradient target. Genz–Keister visits 2,033 points
-per call and tensor visits 7,776. At this accuracy, Genz–Keister was 3.4
+per call and tensor visits 7,776. At this accuracy, Genz–Keister was 3.5
 times as fast in this run. The [five-model
 benchmark](https://github.com/boennecd/quadLik/blob/main/quadLik/benchmark/README.md) also compares other orders and
 includes grid construction.
@@ -875,9 +877,9 @@ three-dimensional standard normal vector.
 Use `quadLik::gaussian::rescale_problem` for a centered normal
 distribution with a covariance matrix. Use
 `quadLik::gaussian::rescale_shift_problem` to also supply a mean vector.
-To use `quadLik::gaussian::adaptive_problem`, implement the log
-integrand, its gradient, and its Hessian for the output that determines
-the adaptation.
+To use `quadLik::gaussian::adaptive_model`, implement the log integrand,
+its gradient, and its Hessian for the output that determines the
+adaptation.
 
 ## Use the C++ headers in an R package
 
@@ -959,6 +961,8 @@ A downstream rule for another measure can define
 `integrate_rule(out, rule, problem, workspace)` in its own C++ namespace
 and use the same integrand.
 
+## Return an owning model from a factory
+
 Use `quadLik::integrands::likelihood_product` to multiply positive
 likelihood factors. In each factor’s `eval()`, return the value first
 and then its parameter derivatives. For two factors $f$ and $g$, the
@@ -971,11 +975,20 @@ layout explicitly. The product then includes the mixed derivatives
 between factors. To estimate the covariance matrix `S`, pass the same
 layout to `rescale_problem` and the product.
 
+Suppose `make_first()` and `make_second()` return factors that own their
+data. The factory can return the transformed model directly. You can
+move the result and integrate it later.
+
 ``` cpp
 using namespace quadLik::gaussian;
-constexpr auto layout = quadLik::likelihood_outputs::value_gradient_hessian;
-quadLik::integrands::likelihood_product cluster({&first, &second}, layout);
-rescale_problem model(S, cluster, layout);
+auto make_model(const arma::mat &S) {
+  constexpr auto layout = quadLik::likelihood_outputs::value_gradient_hessian;
+  auto cluster = quadLik::integrands::likelihood_product(
+    layout, make_first(), make_second());
+  return rescale_problem(S, std::move(cluster), layout);
+}
+
+auto model = make_model(S);
 auto result = quadLik::log_likelihood(hermite{order}, model, workspace,
                                       model.n_parameters());
 ```
@@ -995,3 +1008,34 @@ derivatives.
 For adaptation, `log_integrand_grad()` and `log_integrand_hess()` sum
 the derivatives of the log factors with respect to the integration
 variables.
+
+### Migrate pointer-based calls
+
+Replace `likelihood_product({&a, &b}, layout)` with
+`likelihood_product(layout, a, b)`. Omit the layout for the default
+gradient output. Use `auto` for a factory return type. C++17 deduces the
+types of `likelihood_product` and `rescale_problem` from their
+arguments.
+
+Products and Gaussian wrappers copy named models. Pass a temporary or
+use `std::move` to transfer a model, including a move-only model. A
+fixed product stores the factors and their output widths inline. If the
+count depends on the data, pass a vector of concrete values. For
+different factor types, move a vector of
+`std::unique_ptr<quadLik::integrand>` into the product.
+
+Use `adaptive_model(std::move(model), workspace)` for inline storage.
+The constructor uses the workspace only during adaptation. The
+compatibility type `adaptive_problem` uses one allocation for the whole
+owned model. It retains `adaptive_problem::mode_problem` for custom mode
+searches. The mode search borrows the model and workspace. With a
+nonzero mean, `rescale_shift_problem<true>` owns the mean and uses one
+allocation for the model. Specify the model type as the second template
+argument for inline storage.
+
+To borrow a model, pass `std::cref(model)`. Use this form when your
+function receives only a `const quadLik::integrand &`. Keep the model
+alive at a stable address with the same dimensions. Never return a
+wrapper that borrows a local model. The built-in likelihood terms copy
+their Armadillo inputs. If a custom factor stores a pointer, reference
+or Armadillo view, you must keep the original data alive.

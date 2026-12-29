@@ -153,11 +153,33 @@ The derivatives in `eval()` are with respect to the model parameters.
 
 ## Keep the model and workspace valid
 
-`likelihood_product` stores pointers to its factors. `rescale_problem` and
-`adaptive_problem` store references to the models they wrap. Keep each
-model, its factors and any data they reference alive until integration
-finishes. For example, a function that creates a local factor and returns
-only the product leaves the product with a dangling pointer.
+Products and Gaussian wrappers own their models by default. Pass a temporary
+or use `std::move(model)` to transfer ownership. Passing a named object
+copies it. Use `auto` for the return type of a factory.
+
+For example, return a product under a Gaussian distribution as follows.
+Both factories must return factors that own their data.
+
+```cpp
+auto make_model(const arma::mat &S) {
+  constexpr auto layout = quadLik::likelihood_outputs::value_gradient_hessian;
+  auto cluster = quadLik::integrands::likelihood_product(
+    layout, make_first(), make_second());
+  return quadLik::gaussian::rescale_problem(S, std::move(cluster), layout);
+}
+```
+
+Replace `likelihood_product({&a, &b}, layout)` with
+`likelihood_product(layout, a, b)`. Omit the layout for gradients alone.
+For a runtime count, pass a vector of concrete factors. For different
+types, move a vector of `std::unique_ptr<quadLik::integrand>` into the product.
+
+Use `std::cref(model)` to borrow a live object, including a
+`const quadLik::integrand &` parameter. Keep its address and dimensions
+fixed. Never return a wrapper that borrows a local object.
+The built-in likelihood terms copy their Armadillo inputs. If your factor
+stores references, raw pointers or Armadillo views, keep the source data
+alive for every use. Moving the factor cannot extend that lifetime.
 
 Create one `quadLik::simple_mem_stack<double> workspace;` per worker
 outside the cluster loop. Reuse it across clusters. Each call changes
@@ -192,8 +214,8 @@ Its `eval()` must return the value, gradient and full Hessian.
 ```cpp
 using namespace quadLik::gaussian;
 constexpr auto layout = quadLik::likelihood_outputs::value_gradient_hessian;
-rescale_problem model(S, cluster, layout);
-adaptive_problem adapted(model, workspace);
+rescale_problem model(S, std::move(cluster), layout);
+adaptive_model adapted(std::cref(model), workspace);
 auto result = quadLik::log_likelihood(hermite{order}, adapted, workspace,
                                       model.n_parameters());
 ```
@@ -205,7 +227,7 @@ Each must return its own raw derivatives directly in `eval()`, without
 Apply the Gaussian transformation once to the product.
 
 ```cpp
-quadLik::integrands::likelihood_product cluster({&first, &second}, layout);
+quadLik::integrands::likelihood_product cluster(layout, first, second);
 ```
 
 Sum the log contributions in common parameter coordinates. For example,
@@ -287,14 +309,13 @@ two random effects, use `{beta[0], beta[1], S(0,0), S(1,0), S(1,1)}`.
 The checker perturbs `theta` and calls two functions that you supply.
 `make_problem(x)` builds the model for each trial vector x.
 `integrate_at(problem)` returns the raw integral and its derivatives.
-Construct `adaptive_problem` inside this function. Its constructor finds
+Construct `adaptive_model` inside this function. Its constructor finds
 the mode and uses the local curvature to set the spread of the nodes
 for that trial model.
 
-`rescale_problem` borrows the conditional model. Keep both in the same
-object during a check. Return that object directly from the factory.
-C++17 constructs it in place. Disable copying so the reference stays
-valid. The conversion operator gives the checker access to the model.
+Return the transformed model directly. In this example, `Cluster` copies
+the coefficients and owns its input data. The adaptive wrapper can borrow
+the trial model because the checker keeps it alive during integration.
 
 ```cpp
 using namespace quadLik::gaussian;
@@ -305,26 +326,16 @@ for (std::size_t j = 0; j < S.n_cols; ++j)
   for (std::size_t i = j; i < S.n_rows; ++i)
     theta.push_back(S(i,j));
 
-struct Trial {
-  Cluster inner;
-  rescale_problem model;
-
-  // Adapt the Cluster constructor to your data and copy the coefficients.
-  Trial(const arma::vec& beta, const decltype(data)& input, const arma::mat& T)
-    : inner(beta, input), model(T, inner, layout) {}
-  Trial(const Trial&) = delete;
-  operator const quadLik::integrand&() const { return model; }
-};
 auto make_problem = [&](const std::vector<double>& x) {
   arma::mat T = S;
   std::size_t k = p;
   for (std::size_t j = 0; j < T.n_cols; ++j)
     for (std::size_t i = j; i < T.n_rows; ++i)
       T(i,j) = T(j,i) = x.at(k++);
-  return Trial(arma::vec(x.data(), p), data, T);
+  return rescale_problem(T, Cluster(arma::vec(x.data(), p), data), layout);
 };
 auto integrate_at = [&](const quadLik::integrand& problem) {
-  adaptive_problem adapted(problem, workspace);
+  adaptive_model adapted(std::cref(problem), workspace);
   return quadLik::integrate(hermite{order}, adapted, workspace);
 };
 std::vector<std::vector<double>> points{
@@ -339,7 +350,6 @@ auto joint = check_parameter_derivatives(make_problem, integrate_at, layout,
 Require both `mode.passed()` and `joint.passed()`. Inspect `.failures` for the
 source, order, point, component and values. For fixed quadrature, omit
 the mode check and integrate `problem` directly.
-For a product, keep the individual factors alive as well as the product.
 
 To check the parameter derivatives of `eval()` at individual nodes as well,
 pass `points` after `workspace`. This can reveal errors that cancel during
