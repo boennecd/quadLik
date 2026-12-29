@@ -16,12 +16,12 @@ auto with_model(std::string const &name, arma::mat const &eta, arma::mat const &
   quadLik::mixed_weibull_term<true> weibull(times, events, 1.2, offsets, eta / 2);
   quadLik::mixed_mult_logit_term<true> logit(eta, categories);
   quadLik::expected_survival_term<true> survival(offsets, weights, design);
-  quadLik::integrands::likelihood_product combined({&logit, &weibull});
+  quadLik::integrands::likelihood_product combined(std::cref(logit), std::cref(weibull));
   quadLik::integrand const *term = &combined;
   if(name == "weibull") term = &weibull;
   else if(name == "logit") term = &logit;
   else if(name == "survival") term = &survival;
   else if(name != "logit_weibull") Rcpp::stop("Unknown integrand");
-  quadLik::gaussian::rescale_problem model(Sigma, *term);
+  quadLik::gaussian::rescale_problem model(Sigma, std::cref(*term));
   return run(model);
 }

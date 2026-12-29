@@ -19,9 +19,9 @@ namespace quadLik {
 template<bool comp_grad = false>
 class mixed_weibull_term final : public integrand {
   arma::vec log_ratio;
-  arma::vec const event;
+  arma::vec event;
   double const shape;
-  arma::mat const Z;
+  arma::mat Z;
   double log_factor = 0;
   size_t events = 0;
 

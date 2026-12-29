@@ -8,7 +8,7 @@ constexpr auto full = likelihood_outputs::value_gradient_hessian;
 constexpr auto gradient = likelihood_outputs::value_gradient;
 
 // f(u; b) = exp(b' u). Its marginal log likelihood is b' Sigma b / 2.
-struct exponential final : arma_integrand {
+struct exponential : arma_integrand {
   arma::vec b;
   bool second;
   explicit exponential(arma::vec b, bool second = true) : b(b), second(second) {}
@@ -35,6 +35,12 @@ struct exponential final : arma_integrand {
   arma::mat log_integrand_hess(arma::vec const &, simple_mem_stack<double> &) const override {
     return arma::zeros<arma::mat>(n_vars(), n_vars());
   }
+};
+
+struct move_only final : exponential {
+  using exponential::exponential;
+  move_only(move_only const &) = delete;
+  move_only(move_only &&) = default;
 };
 
 // One parameter regardless of the dimension of u. The log curvature
@@ -74,9 +80,22 @@ context("Joint likelihood derivatives") {
     simple_mem_stack<double> mem;
     arma::mat S{{.8, .2}, {.2, .5}};
     exponential a({.1, -.2}), b({.2, .1});
-    integrands::likelihood_product product({&a, &b}, full);
-    rescale_problem model(S, product, full);
-    adaptive_problem adapted(model, mem);
+    auto make = [] {
+      arma::mat covariance{{.8, .2}, {.2, .5}};
+      exponential first({.1, -.2});
+      integrands::likelihood_product product(full, first, move_only({.2, .1}));
+      first.b.zeros();
+      return rescale_problem(covariance, std::move(product), full);
+    };
+    auto original = make();
+    static_assert(!std::is_copy_constructible_v<decltype(original)>);
+    auto model = std::move(original);
+    auto adapt = [&] {
+      simple_mem_stack<double> local;
+      return adaptive_model(make(), local);
+    };
+    auto returned = adapt();
+    auto adapted = std::move(returned);
     arma::vec t = a.b + b.b;
     arma::vec expected(57, arma::fill::zeros);
     expected[0] = arma::dot(t, S*t)/2;
@@ -100,6 +119,64 @@ context("Joint likelihood derivatives") {
     verify(adapted, genz_keister_cached{5});
   }
 
+  test_that("the shifted model and built-in factors retain their inputs") {
+    auto make = [] {
+      // Moving an Armadillo view can retain its external buffer.
+      double offset = .2;
+      arma::vec eta(&offset, 1, false);
+      arma::mat design(1, 1, arma::fill::value(.4));
+      arma::uvec category{1};
+      auto product = integrands::likelihood_product(
+        expected_survival_term<>(eta, arma::vec{.7}, design),
+        mixed_mult_logit_term<>(design, category));
+      arma::vec mean{.3};
+      rescale_shift_problem<false> model(arma::eye<arma::mat>(1,1), mean, std::move(product));
+      offset = 0;
+      design.zeros();
+      category.zeros();
+      mean.zeros();
+      return model;
+    };
+    simple_mem_stack<double> mem;
+    auto returned = make();
+    auto shifted = std::move(returned);
+    double point = .5, actual;
+    shifted.eval(&point, 1, &actual, mem);
+    double const expected = std::exp(-.7 * std::exp(.2 + .4*.8)) / (1. + std::exp(-.4 - .8));
+    expect_true(std::abs(actual - expected) < 1e-14);
+
+    auto adapt = [] {
+      simple_mem_stack<double> local;
+      return adaptive_problem(move_only({.3}), local);
+    };
+    auto adapted = adapt();
+    auto moved = std::move(adapted);
+    auto value = integrate(hermite{4}, moved, mem);
+    expect_true(std::abs(value[0] - std::exp(.045)) < 1e-13);
+    static_assert(!std::is_constructible_v<adaptive_problem::mode_problem,
+                  exponential&&, simple_mem_stack<double>&>);
+  }
+
+  test_that("copies retain values and explicit references follow their factors") {
+    simple_mem_stack<double> mem;
+    exponential factor({.2}, false);
+    auto copy = [&] {
+      integrands::likelihood_product product(factor, factor);
+      auto copied = product;
+      return copied;
+    }();
+    integrands::likelihood_product borrowed(std::cref(factor), std::cref(factor));
+    factor.b[0] = .3;
+    auto result = [&](integrand const &problem) {
+      return integrate(hermite{12}, problem, mem)[0];
+    };
+    expect_true(std::abs(result(copy) - std::exp(.08)) < 1e-13);
+    expect_true(std::abs(result(borrowed) - std::exp(.18)) < 1e-13);
+    std::vector<std::unique_ptr<integrand>> missing(1);
+    CATCH_REQUIRE_THROWS_AS(integrands::likelihood_product(std::move(missing)),
+                            std::invalid_argument);
+  }
+
   test_that("S31 precedes S22 in the joint gradient and mixed Hessian") {
     simple_mem_stack<double> mem;
     exponential term({.2, -.3, .4});
@@ -116,23 +193,15 @@ context("Joint likelihood derivatives") {
   }
 
   test_that("the full product and covariance pass the joint derivative checker") {
-    struct pair_model {
-      exponential a, b;
-      integrands::likelihood_product product{{&a, &b}, full};
-      rescale_problem model;
-      pair_model(std::vector<double> const &x, arma::mat const &S):
-        a({x[0],x[1]}), b({x[2],x[3]}),
-        model(arma::mat{{x[4],x[5]}, {x[5],x[6]}}, product, full, S) {}
-      pair_model(pair_model const &) = delete;
-      operator integrand const &() const { return model; }
-    };
     simple_mem_stack<double> mem;
     arma::mat const S{{.8, .2}, {.2, .5}};
     auto make = [&](std::vector<double> const &x) {
-      return pair_model(x, S);
+      return rescale_problem(arma::mat{{x[4],x[5]}, {x[5],x[6]}},
+        integrands::likelihood_product(full, exponential({x[0],x[1]}),
+                                       move_only({x[2],x[3]})), full, S);
     };
     auto integrate_at = [&](integrand const &problem) {
-      adaptive_problem adapted(problem, mem);
+      adaptive_model adapted(std::cref(problem), mem);
       return integrate(hermite{8}, adapted, mem);
     };
     // Keep the reference S fixed. Perturb T11, T21 (= T12) and T22
@@ -150,37 +219,36 @@ context("Joint likelihood derivatives") {
   }
 
   test_that("one- and two-parameter factors agree across layouts in either order") {
-    struct mixed {
-      normal_kernel a;
-      exponential b;
-      integrands::likelihood_product product;
-      rescale_problem model;
-      mixed(std::vector<double> const &x, bool reverse, likelihood_outputs layout):
-        a(x[reverse ? 2 : 0], {.4, -.25}, layout),
-        b({x[reverse ? 0 : 1], x[reverse ? 1 : 2]}, layout == full),
-        product(reverse ? std::vector<integrand const *>{&b, &a} :
-                          std::vector<integrand const *>{&a, &b}, layout),
-        model(arma::mat{{x[3],x[4]}, {x[4],x[5]}}, product, layout) {}
-      mixed(mixed const &) = delete;
-      operator integrand const &() const { return model; }
+    auto product = [](std::vector<double> const &x, bool reverse, likelihood_outputs layout) {
+      std::vector<std::unique_ptr<integrand>> factors;
+      factors.emplace_back(std::make_unique<normal_kernel>(
+        x[reverse ? 2 : 0], arma::vec{.4, -.25}, layout));
+      factors.emplace_back(std::make_unique<exponential>(
+        arma::vec{x[reverse ? 0 : 1], x[reverse ? 1 : 2]}, layout == full));
+      if(reverse) std::swap(factors[0], factors[1]);
+      return integrands::likelihood_product(layout, std::move(factors));
     };
     simple_mem_stack<double> mem;
     auto integrate_at = [&](integrand const &problem) {
-      adaptive_problem adapted(problem, mem);
+      adaptive_model adapted(std::cref(problem), mem);
       return integrate(hermite{8}, adapted, mem);
     };
     for(bool reverse : {false, true}) {
       std::vector<double> theta{.35, -.2, .15, .8, -.1, .6};
       if(reverse) std::rotate(theta.begin(), theta.begin()+1, theta.begin()+3);
-      mixed first(theta, reverse, gradient), second(theta, reverse, full);
+      auto make_model = [&](std::vector<double> const &x, likelihood_outputs layout) {
+        return rescale_problem(arma::mat{{x[3],x[4]}, {x[4],x[5]}},
+                               product(x, reverse, layout), layout);
+      };
       // Check the raw factors at several nodes in a single batch.
       arma::mat points{{0.,0.}, {.5,-.4}, {-.3,.2}};
-      auto g = quadLik::eval(first.product, points, mem);
-      auto h = quadLik::eval(second.product, points, mem);
+      auto g = quadLik::eval(product(theta, reverse, gradient), points, mem);
+      auto h = quadLik::eval(product(theta, reverse, full), points, mem);
       expect_true(g.n_cols == 4);
       expect_true(h.n_cols == 13);
       expect_true(std::equal(g.begin(), g.end(), h.begin()));
-      auto grad = integrate_at(first), joint = integrate_at(second);
+      auto grad = integrate_at(make_model(theta, gradient));
+      auto joint = integrate_at(make_model(theta, full));
       expect_true(grad.size() == 7);
       expect_true(joint.size() == 43);
       for(size_t j=0; j<grad.size(); ++j)
@@ -188,7 +256,7 @@ context("Joint likelihood derivatives") {
 
       // Rebuild the ordinary covariance transform at each perturbation.
       for(auto layout : {gradient, full}) {
-        auto make = [&](std::vector<double> const &x) { return mixed(x, reverse, layout); };
+        auto make = [&](std::vector<double> const &x) { return make_model(x, layout); };
         expect_true(check_adaptive_derivatives(make(theta), {{0.,0.}, {.5,-.4}}, mem).passed());
         expect_true(check_parameter_derivatives(make, integrate_at, layout, theta, mem).passed());
       }
@@ -196,51 +264,35 @@ context("Joint likelihood derivatives") {
   }
 
   test_that("one conditional parameter works with one or two random effects") {
-    struct single {
-      normal_kernel term;
-      rescale_problem model;
-      single(std::vector<double> const &x, likelihood_outputs layout):
-        term(x[0], x.size() == 2 ? arma::vec{.4} : arma::vec{.4, -.25}, layout),
-        model(x.size() == 2 ? arma::mat(1,1,arma::fill::value(x[1])) :
-              arma::mat{{x[1],x[2]}, {x[2],x[3]}}, term, layout) {}
-      single(single const &) = delete;
-      operator integrand const &() const { return model; }
-    };
     simple_mem_stack<double> mem;
     auto integrate_at = [&](integrand const &p) { return integrate(hermite{16}, p, mem); };
     for(auto layout : {gradient, full}) {
-      auto make = [&](std::vector<double> const &x) { return single(x, layout); };
+      auto make = [&](std::vector<double> const &x) {
+        auto S = x.size() == 2 ? arma::mat(1,1,arma::fill::value(x[1])) :
+                                 arma::mat{{x[1],x[2]}, {x[2],x[3]}};
+        normal_kernel term(x[0], x.size() == 2 ? arma::vec{.4} : arma::vec{.4, -.25}, layout);
+        return rescale_problem(S, std::move(term), layout);
+      };
       expect_true(check_parameter_derivatives(make, integrate_at, layout, {.3,.8}, mem).passed());
       expect_true(check_parameter_derivatives(make, integrate_at, layout, {.3,.8,.2,.6}, mem).passed());
     }
   }
 
   test_that("logit times Weibull supplies the joint gradient including variance") {
-    struct joint_model {
-      arma::mat eta;
-      arma::uvec category{1};
-      mixed_mult_logit_term<true> logit;
-      mixed_weibull_term<true> weibull;
-      integrands::likelihood_product product{{&logit, &weibull}};
-      rescale_problem model;
-      joint_model(std::vector<double> const &x, arma::mat const &S):
-        eta(1, 1, arma::fill::value(x[0])), logit(eta, category),
-        weibull(.8, true, x[2], x[1], arma::vec{x[3]}),
-        model(arma::mat(1, 1, arma::fill::value(x[4])), product,
-              likelihood_outputs::value_gradient, S) {}
-      joint_model(joint_model const &) = delete;
-      operator integrand const &() const { return model; }
-    };
     simple_mem_stack<double> mem;
     constexpr auto layout = likelihood_outputs::value_gradient;
     arma::mat const S(1, 1, arma::fill::value(.4));
     // Logit offset, Weibull offset, shape, loading and shared variance.
     std::vector<double> theta{.3, -.2, 1.2, .25, .4};
     auto make = [&](std::vector<double> const &x) {
-      return joint_model(x, S);
+      auto product = integrands::likelihood_product(
+        mixed_mult_logit_term<true>(arma::mat(1, 1, arma::fill::value(x[0])), arma::uvec{1}),
+        mixed_weibull_term<true>(.8, true, x[2], x[1], arma::vec{x[3]}));
+      return rescale_problem(arma::mat(1, 1, arma::fill::value(x[4])),
+                             std::move(product), layout, S);
     };
     auto integrate_at = [&](integrand const &problem) {
-      adaptive_problem adapted(problem, mem);
+      adaptive_model adapted(std::cref(problem), mem);
       return integrate(hermite{24}, adapted, mem);
     };
     std::vector<std::vector<double>> points{{0.}, {-.4}, {.7}};
@@ -265,7 +317,7 @@ context("Joint likelihood derivatives") {
     simple_mem_stack<double> mem;
     auto evaluate = [&](double x, double y, likelihood_outputs layout) {
       linear f(x, layout == full), g(y, layout == full), h(3., layout == full);
-      integrands::likelihood_product product({&f,&g,&h}, layout);
+      integrands::likelihood_product product(layout, f, g, h);
       std::vector<double> raw(product.n_out());
       double point = 0.;
       product.eval(&point, 1, raw.data(), mem);
@@ -292,7 +344,7 @@ context("Joint likelihood derivatives") {
     for(double b : {-460., 460.}) {
       for(auto layout : {gradient, full}) {
         exponential first({-b}, layout == full), other({b}, layout == full);
-        integrands::likelihood_product product({&first, &other, &other}, layout);
+        integrands::likelihood_product product(layout, first, other, other);
         std::vector<double> raw(product.n_out());
         double point = 1.;
         product.eval(&point, 1, raw.data(), mem);
@@ -310,7 +362,7 @@ context("Joint likelihood derivatives") {
     arma::mat const points = arma::vec{4., 0., -5.};
     for(auto layout : {gradient, full}) {
       exponential a({b}, layout == full), c({-b}, layout == full);
-      integrands::likelihood_product product({&a, &a, &c}, layout);
+      integrands::likelihood_product product(layout, std::vector<exponential>{a, a, c});
       auto raw = quadLik::eval(product, points, mem);
       for(size_t i = 0; i < points.n_rows; ++i) {
         double const u = points[i], value = std::exp(b*u);
@@ -337,7 +389,7 @@ context("Joint likelihood derivatives") {
     expect_true(fixed.size() == 3);
     for(size_t i=0; i<3; ++i) expect_true(std::abs(fixed[i]-grad[i]) < 1e-13);
     exponential invalid({.1}, false);
-    CATCH_REQUIRE_THROWS_AS(integrands::likelihood_product({&invalid}, full), std::invalid_argument);
+    CATCH_REQUIRE_THROWS_AS(integrands::likelihood_product(full, invalid), std::invalid_argument);
     CATCH_REQUIRE_THROWS_AS(rescale_problem(S, invalid, full), std::invalid_argument);
     arma::mat bad = S; bad(0,1) = .2;
     CATCH_REQUIRE_THROWS_AS(rescale_problem(bad, term, full), std::invalid_argument);

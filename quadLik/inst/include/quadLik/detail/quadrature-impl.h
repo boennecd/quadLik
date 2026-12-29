@@ -5,42 +5,43 @@
 
 namespace quadLik::integrands {
 
-inline likelihood_product::likelihood_product
-  (std::vector<integrand const *> const &factors, likelihood_outputs layout):
-  problems{factors}, hessian(layout == likelihood_outputs::value_gradient_hessian) {
-  size_t parameters = 0;
-  for(auto p : problems) {
-    if(!p) throw std::invalid_argument("Null likelihood factor");
-    if(n_outs.empty()) v_n_vars = p->n_vars();
-    if(p->n_vars() != v_n_vars)
+template<class... Factors>
+likelihood_product<Factors...>::likelihood_product(likelihood_outputs layout, Factors... values):
+  factors(std::move(values)...), hessian(layout == likelihood_outputs::value_gradient_hessian) {
+  size_t parameters = 0, index = 0;
+  factors.each([&](integrand const &factor) {
+    if(!index) v_n_vars = factor.n_vars();
+    if(factor.n_vars() != v_n_vars)
       throw std::invalid_argument("All factors must have the same dimension");
-    auto const width = p->n_out();
+    auto const width = factor.n_out();
     parameters += likelihood_detail::parameter_count(width, layout);
     v_n_out = likelihood_detail::output_count(parameters, layout);
-    n_outs.push_back(width);
-  }
+    factors.widths[index++] = width;
+  });
 }
 
 // Accumulate both layouts in factor order without dividing by any factor.
 // All partial products and their derivatives must fit in a double.
+template<class... Factors>
 template<bool Hessian>
-inline void likelihood_product::eval_product(
+inline void likelihood_product<Factors...>::eval_product(
     double const *points, size_t n, double *out, simple_mem_stack<double> &mem) const {
   constexpr auto layout = Hessian ? likelihood_outputs::value_gradient_hessian :
                                     likelihood_outputs::value_gradient;
   auto const d = likelihood_detail::parameter_count(v_n_out, layout);
   std::fill_n(out, n, 1.);
-  if(problems.empty() || !n) return;
+  auto const &n_outs = factors.widths;
+  if(n_outs.empty() || !n) return;
   simple_mem_stack<double>::scope scratch(mem);
   auto const max_width = *std::max_element(n_outs.begin(), n_outs.end());
   auto const factor = mem.get(n * max_width);
 
-  size_t offset = 0;
-  for(size_t f = 0; f < problems.size(); ++f) {
-    auto const p = likelihood_detail::parameter_count(n_outs[f], layout);
+  size_t offset = 0, f = 0;
+  factors.each([&](integrand const &problem) {
+    auto const p = likelihood_detail::parameter_count(n_outs[f++], layout);
     {
       simple_mem_stack<double>::scope callback(mem);
-      problems[f]->eval(points, n, factor, mem);
+      problem.eval(points, n, factor, mem);
     }
 
     // Each new column is one previous column times one factor column.
@@ -71,70 +72,73 @@ inline void likelihood_product::eval_product(
       multiply(1+j, 1+j, 0);
     multiply(0, 0, 0);
     offset += p;
-  }
+  });
 }
 
-inline void likelihood_product::eval(
+template<class... Factors>
+inline void likelihood_product<Factors...>::eval(
     double const *points, size_t n, double *out, simple_mem_stack<double> &mem) const {
   if(hessian) eval_product<true>(points, n, out, mem);
   else eval_product<false>(points, n, out, mem);
 }
 
-inline double likelihood_product::log_integrand
+template<class... Factors>
+inline double likelihood_product<Factors...>::log_integrand
   (double const *point, simple_mem_stack<double> &mem) const {
   double out{};
-  for(auto p : problems) {
+  factors.each([&](integrand const &problem) {
     simple_mem_stack<double>::scope callback_memory(mem);
-    out += p->log_integrand(point, mem);
-  }
+    out += problem.log_integrand(point, mem);
+  });
   return out;
 }
 
-inline double likelihood_product::log_integrand_grad
+template<class... Factors>
+inline double likelihood_product<Factors...>::log_integrand_grad
   (double const *point, double * __restrict__ grad,
    simple_mem_stack<double> &mem) const {
   simple_mem_stack<double>::scope scratch(mem);
   double * const grad_inner{mem.get(n_vars())};
 
-
   std::fill(grad, grad + n_vars(), 0);
   double out{};
-  for(auto p : problems){
+  factors.each([&](integrand const &problem) {
     simple_mem_stack<double>::scope callback_memory(mem);
-    out += p->log_integrand_grad(point, grad_inner, mem);
+    out += problem.log_integrand_grad(point, grad_inner, mem);
     for(size_t i = 0; i < n_vars(); ++i)
       grad[i] += grad_inner[i];
-  }
+  });
   return out;
 }
 
-inline void likelihood_product::log_integrand_hess
+template<class... Factors>
+inline void likelihood_product<Factors...>::log_integrand_hess
   (double const *point, double *hess,
    simple_mem_stack<double> &mem) const {
   size_t const n_vars_sq{n_vars() * n_vars()};
   simple_mem_stack<double>::scope scratch(mem);
   double * const hess_inner{mem.get(n_vars_sq)};
 
-
   std::fill(hess, hess + n_vars_sq, 0);
-  for(auto p : problems){
+  factors.each([&](integrand const &problem) {
     simple_mem_stack<double>::scope callback_memory(mem);
-    p->log_integrand_hess(point, hess_inner, mem);
+    problem.log_integrand_hess(point, hess_inner, mem);
     for(size_t i = 0; i < n_vars_sq; ++i)
       hess[i] += hess_inner[i];
-  }
+  });
 }
 
-inline void likelihood_product::post_process
+template<class... Factors>
+inline void likelihood_product<Factors...>::post_process
 (double *res, simple_mem_stack<double> &mem) const {
   if(hessian) return; // All Hessian blocks are complete at each point.
   double const integral{res[0]};
   res += 1;
 
-  for(auto p : problems){
-    size_t const p_n_out{p->n_out()};
+  factors.each([&](integrand const &problem) {
+    size_t const p_n_out{problem.n_out()};
     if(p_n_out < 2)
-      continue;
+      return;
 
     simple_mem_stack<double>::scope scratch(mem);
     double * const cp{mem.get(p_n_out)};
@@ -142,13 +146,13 @@ inline void likelihood_product::post_process
     cp[0] = integral;
     std::copy(res, res + p_n_out - 1, cp + 1);
     simple_mem_stack<double>::scope callback_memory(mem);
-    p->post_process(cp, mem);
+    problem.post_process(cp, mem);
 
     if(cp[0] != integral)
       throw std::runtime_error("post_process changed the first element");
     std::copy(cp + 1, cp + p_n_out, res);
     res += p_n_out - 1;
-  }
+  });
 }
 
 } // namespace quadLik::integrands

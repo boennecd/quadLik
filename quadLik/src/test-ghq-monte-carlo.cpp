@@ -403,7 +403,7 @@ context("Nested Genz-Keister quadrature") {
                                     arma::vec{-0.2, 0.1},
                                     arma::mat{{0.4, -0.12}, {-0.3, 0.2}});
     mixed_mult_logit_term<> logit(eta, categories);
-    integrands::likelihood_product combined({&logit, &weibull});
+    integrands::likelihood_product combined(logit, weibull);
     auto const cluster = [](double u, double v) {
       double const q = std::pow(0.8 / std::exp(-0.2 + 0.4*u - 0.3*v), 1.2);
       double const censored = std::pow(1.1 / std::exp(0.1 - 0.12*u + 0.2*v), 1.2);
@@ -416,7 +416,8 @@ context("Nested Genz-Keister quadrature") {
       return p * p0 * p2;
     });
     simple_mem_stack<double> mem;
-    gaussian::rescale_problem joint(covariance, combined), marginal(covariance, weibull);
+    gaussian::rescale_problem joint(covariance, combined);
+    gaussian::rescale_problem marginal(covariance, weibull);
     gaussian::adaptive_problem adapted_joint(joint, mem), adapted_marginal(marginal, mem);
     check_expectation(joint, reference, mem);
     check_expectation(adapted_joint, reference, mem);
@@ -435,7 +436,7 @@ context("Nested Genz-Keister quadrature") {
                                     arma::mat{{0.4, -0.12}, {-0.3, 0.2}});
     mixed_mult_logit_term<true> logit(eta, categories);
     expected_survival_term<true> survival(offset, weights, design);
-    integrands::likelihood_product combined({&logit, &weibull});
+    integrands::likelihood_product combined(logit, weibull);
     integrand const *terms[] = {&weibull, &logit, &survival, &combined};
     simple_mem_stack<double> mem;
     hermite_rule ref(36), coarse(32);
@@ -462,8 +463,8 @@ context("Nested Genz-Keister quadrature") {
       return out;
     };
     for(auto term : terms) {
-      gaussian::rescale_shift_problem<true> model(covariance, z, *term);
-      gaussian::adaptive_problem adapted(model, mem);
+      gaussian::rescale_shift_problem<true> model(covariance, z, std::cref(*term));
+      gaussian::adaptive_model adapted(std::cref(model), mem);
       auto const target = integrate(ref.data(), adapted, mem);
       auto const check = integrate(coarse.data(), adapted, mem);
       for(auto problem : {static_cast<integrand const *>(&model),

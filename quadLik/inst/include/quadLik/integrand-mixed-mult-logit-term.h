@@ -28,9 +28,9 @@ class mixed_mult_logit_term final : public integrand {
    * the fixed offsets in the linear predictor stored
    * (K - 1) x <number of outcomes> matrix
    */
-  arma::mat const &eta;
+  arma::mat eta;
   // the category of each outcome. It is zero indexed
-  arma::uvec const &which_category;
+  arma::uvec which_category;
 
   size_t const v_n_vars = eta.n_rows,
                v_n_out{comp_grad ? 1 + eta.n_rows * eta.n_cols: 1};

@@ -4,10 +4,49 @@
 
 #include "../quadrature.h"
 #include <armadillo>
+#include <type_traits>
 #include "../detail/blas.h"
 #include <psqn-bfgs.h>
 
 namespace quadLik::gaussian {
+
+namespace detail {
+// Keep a concrete wrapper type available when the inner type is unknown.
+// A move transfers the one allocation for the whole model. An explicit
+// reference wrapper needs no allocation.
+class any_integrand {
+  std::unique_ptr<integrand> owned;
+  integrand const *borrowed = nullptr;
+public:
+  template<class T, std::enable_if_t<std::is_base_of_v<integrand, std::decay_t<T>>, int> = 0>
+  any_integrand(T &&value):
+    owned(std::make_unique<std::decay_t<T>>(std::forward<T>(value))) {}
+
+  template<class T>
+  any_integrand(std::reference_wrapper<T> value): borrowed(&value.get()) {}
+
+  operator integrand const &() const { return owned ? *owned : *borrowed; }
+};
+} // namespace detail
+
+/// The mode search borrows the model and workspace for its duration.
+class mode_problem final : public PSQN::problem {
+  integrand const &problem;
+  simple_mem_stack<double> &mem;
+  PSQN::psqn_uint const v_n_vars = problem.n_vars();
+
+public:
+  mode_problem(integrand const &problem, simple_mem_stack<double> &mem);
+
+  mode_problem(integrand const &&, simple_mem_stack<double> &) = delete;
+
+  PSQN::psqn_uint size() const { return v_n_vars; }
+  double func(double const *val);
+
+  double grad(double const * __restrict__ val,
+              double       * __restrict__ gr);
+  void hess(double const *val, double *out);
+};
 
 /**
  * Takes the integral
@@ -27,10 +66,12 @@ namespace quadLik::gaussian {
  *
  * where C.C^T = Psi is the Cholesky decomposition of Psi.
  */
-class adaptive_problem final : public integrand  {
-  integrand const &problem;
-  size_t const v_n_vars{problem.n_vars()},
-               v_n_out{problem.n_out()};
+template<class Model>
+class adaptive_model final : public integrand {
+  Model model;
+  integrand const &problem() const { return model; }
+  size_t const v_n_vars{problem().n_vars()},
+               v_n_out{problem().n_out()};
 
   /**
    * the Cholesky decomposition of the -H^(-1) where H is the Hessian at the
@@ -43,25 +84,10 @@ class adaptive_problem final : public integrand  {
   double sq_C_deter;
 
 public:
-  /// class used to find the mode
-  class mode_problem final : public PSQN::problem {
-    integrand const &problem;
-    simple_mem_stack<double> &mem;
-    PSQN::psqn_uint const v_n_vars = problem.n_vars();
+  using mode_problem = gaussian::mode_problem;
 
-  public:
-    mode_problem(integrand const &problem, simple_mem_stack<double> &mem);
-
-    PSQN::psqn_uint size() const { return v_n_vars; }
-    double func(double const *val);
-
-    double grad(double const * __restrict__ val,
-                double       * __restrict__ gr);
-    void hess(double const *val, double *out);
-  };
-
-  adaptive_problem
-    (integrand const &problem, simple_mem_stack<double> &mem,
+  adaptive_model
+    (Model problem, simple_mem_stack<double> &mem,
      double const rel_eps = 1e-6, PSQN::psqn_uint const max_it = 1000L,
      double const c1 = .0001, double const c2 = .9, double const gr_tol = -1);
 
@@ -75,6 +101,10 @@ public:
   void post_process(double *res, simple_mem_stack<double> &mem) const;
 };
 
+/// Use adaptive_model for inline storage. This type also preserves
+/// adaptive_problem::mode_problem for callers that run their own optimizer.
+using adaptive_problem = adaptive_model<detail::any_integrand>;
+
 /**
  * Evaluate a conditional model under N(0, Sigma). The two-argument
  * constructor forwards all outputs and post-processing of the inner model.
@@ -86,13 +116,16 @@ public:
  * integrate() calls post_process() to convert them to covariance derivatives.
  * The Hessian and fixed-reference paths compute all derivatives at each node.
  *
- * The inner model is borrowed. For derivative checks only, keep reference
+ * Gaussian wrappers copy lvalues and move rvalues. Pass std::cref(model)
+ * to borrow a live model explicitly. For derivative checks only, keep reference
  * fixed while varying Sigma so that the random effects at each node stay
  * fixed. The Gaussian density ratio corrects for the change in covariance.
  */
+template<class Model>
 class rescale_problem final : public integrand {
-  arma::mat const Sigma_chol;
-  integrand const &inner_problem;
+  Model model;
+  integrand const &inner_problem() const { return model; }
+  arma::mat Sigma_chol;
   size_t width, p = 0, d = 0;
   bool second = false;
   arma::mat precision, score_map, correction;
@@ -106,12 +139,10 @@ class rescale_problem final : public integrand {
   void eval_derivatives(double const *, size_t, double *, simple_mem_stack<double> &) const;
 
 public:
-  rescale_problem(arma::mat const &Sigma, integrand const &inner);
-  rescale_problem(arma::mat const &Sigma, integrand const &inner, likelihood_outputs layout);
-  rescale_problem(arma::mat const &Sigma, integrand const &inner, likelihood_outputs layout,
+  rescale_problem(arma::mat const &Sigma, Model inner);
+  rescale_problem(arma::mat const &Sigma, Model inner, likelihood_outputs layout);
+  rescale_problem(arma::mat const &Sigma, Model inner, likelihood_outputs layout,
                   arma::mat const &reference);
-  template<class... Args>
-  rescale_problem(arma::mat const &, integrand const &&, Args&&...) = delete;
 
   size_t n_vars() const override { return Sigma_chol.n_cols; }
   size_t n_out() const override { return width; }
@@ -137,14 +168,15 @@ public:
  *
  *   int x phi(x)g(C.x + m)dx
  */
-template<bool comp_grad = false>
+template<bool comp_grad = false, class Model = detail::any_integrand>
 class rescale_shift_problem final : public integrand  {
-  arma::vec const &m;
-  arma::mat const Sigma_chol;
-  integrand const &inner_problem;
+  arma::vec m;
+  arma::mat Sigma_chol;
+  Model model;
+  integrand const &inner_problem() const { return model; }
 
   size_t const v_n_vars = Sigma_chol.n_cols,
-    n_out_inner{inner_problem.n_out()},
+    n_out_inner{inner_problem().n_out()},
     v_n_out{comp_grad ? n_out_inner + v_n_vars + v_n_vars * (v_n_vars + 1) / 2
                       : n_out_inner};
 
@@ -154,7 +186,7 @@ class rescale_shift_problem final : public integrand  {
 public:
   rescale_shift_problem
     (arma::mat const &Sigma, arma::vec const &m,
-     integrand const &inner_problem);
+     Model inner);
 
   size_t n_vars() const { return v_n_vars; }
   size_t n_out() const { return v_n_out; }

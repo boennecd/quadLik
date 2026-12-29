@@ -3,7 +3,12 @@
 #define QUADLIK_QUADRATURE_H
 
 #include "simple-mem-stack.h"
+#include <array>
+#include <functional>
+#include <memory>
+#include <tuple>
 #include <utility>
+#include <vector>
 #include <algorithm>
 #include <cmath>
 #include <numeric>
@@ -113,6 +118,43 @@ inline size_t parameter_count(size_t outputs, likelihood_outputs layout) {
     throw std::invalid_argument("Expected a value, gradient and full Hessian");
   return p;
 }
+
+// Visit the current members in parameter order. No addresses survive a move.
+template<class... Factors>
+struct factor_list {
+  std::tuple<Factors...> values;
+  std::array<size_t, sizeof...(Factors)> widths;
+
+  explicit factor_list(Factors&&... factors): values(std::move(factors)...) {}
+
+  template<class Visit>
+  void each(Visit visit) const {
+    std::apply([&](auto const &...factor) { (visit(factor), ...); }, values);
+  }
+};
+
+template<class T>
+struct factor_list<std::vector<T>> {
+  std::vector<T> values;
+  std::vector<size_t> widths;
+
+  explicit factor_list(std::vector<T> &&factors):
+    values(std::move(factors)), widths(values.size()) {}
+
+  static integrand const &get(integrand const &value) { return value; }
+
+  template<class Factor>
+  static integrand const &get(std::unique_ptr<Factor> const &value) {
+    if(!value) throw std::invalid_argument("Null likelihood factor");
+    return *value;
+  }
+
+  template<class Visit>
+  void each(Visit visit) const {
+    for(auto const &factor : values) visit(get(factor));
+  }
+};
+
 } // namespace likelihood_detail
 
 namespace integrands {
@@ -123,11 +165,15 @@ namespace integrands {
  * Each factor contributes one parameter block in input order. For
  * parameter j of factor i, return its derivative times the product of
  * all other factors. The full Hessian also includes mixed blocks.
+ *
+ * Pass concrete factors separately for inline storage or pass a vector of
+ * values or unique pointers. Copy lvalues, move rvalues and borrow only
+ * with std::cref. Borrowed objects must outlive the product and its copies.
+ * Supply raw Hessian blocks in eval(). Map shared parameters after integration.
  */
-class likelihood_product final : public integrand  {
-  std::vector<integrand const *> problems;
-
-  std::vector<size_t> n_outs;
+template<class... Factors>
+class likelihood_product final : public integrand {
+  likelihood_detail::factor_list<Factors...> factors;
   size_t v_n_vars = 0, v_n_out = 1;
   bool hessian;
 
@@ -136,13 +182,9 @@ class likelihood_product final : public integrand  {
                     simple_mem_stack<double> &mem) const;
 
 public:
-  /// The default preserves the original concatenated gradient layout.
-  /// For value_gradient_hessian, each factor must supply raw derivatives
-  /// directly in eval(), without post-processing. The result uses one
-  /// parameter block per factor in input order, including all mixed blocks.
-  /// The caller owns the factors and maps shared parameters after integration.
-  likelihood_product(std::vector<integrand const *> const &problems,
-                     likelihood_outputs layout = likelihood_outputs::value_gradient);
+  explicit likelihood_product(Factors... values):
+    likelihood_product(likelihood_outputs::value_gradient, std::move(values)...) {}
+  likelihood_product(likelihood_outputs layout, Factors... values);
 
   size_t n_vars() const { return v_n_vars; }
   size_t n_out() const { return v_n_out; }

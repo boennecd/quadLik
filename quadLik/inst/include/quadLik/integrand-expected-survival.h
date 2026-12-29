@@ -18,8 +18,8 @@ namespace quadLik {
  */
 template<bool comp_grad = false>
 class expected_survival_term final : public integrand {
-  arma::vec const &eta, &weights;
-  arma::mat const &M;
+  arma::vec eta, weights;
+  arma::mat M;
 
   size_t const v_n_vars = M.n_cols,
                v_n_out

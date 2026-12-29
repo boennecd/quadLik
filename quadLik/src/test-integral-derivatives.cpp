@@ -79,7 +79,7 @@ context("Integrated likelihood derivatives") {
       expect_true(std::abs(result[2] - 1.) < 1e-12);
     };
     check(term);
-    gaussian::adaptive_problem adapted(term, mem);
+    gaussian::adaptive_model adapted(std::cref(term), mem);
     check(adapted);
   }
 
@@ -90,7 +90,7 @@ context("Integrated likelihood derivatives") {
     for(bool adaptive : {false, true}){
       auto integrate_at = [&](integrand const &term){
         if(adaptive){
-          gaussian::adaptive_problem adapted(term, mem);
+          gaussian::adaptive_model adapted(std::cref(term), mem);
           return integrate(grid, adapted, mem);
         }
         return integrate(grid, term, mem);
