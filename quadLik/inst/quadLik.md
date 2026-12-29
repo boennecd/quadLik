@@ -932,11 +932,18 @@ entries above it must be zero. Invalid inputs throw
 Supply three disjoint buffers. Store `x` and `u` as column-major
 matrices with `n` rows and `supplied.n_vars()` columns. For each row,
 `apply()` writes the transformed node and one log correction
-$\log|\det L| + (x^\mathsf{T}x - u^\mathsf{T}u)/2$. Add this correction
-to the conditional log likelihood before you choose a common scale for
-the value and score. The rule applies its own quadrature weights. Use
-the original integrand with this approach. Wrapping it in
-`adaptive_problem` would apply the correction twice.
+$\log|\det L| + (x^\mathsf{T}x - u^\mathsf{T}u)/2$.
+
+In `eval()`, evaluate the conditional log likelihood at `u` and add the
+log correction. Choose one log scale for all batches and output columns
+of this contribution. If you use the maximum corrected log likelihood,
+find it in a first pass over all batches.
+
+Subtract that scale before exponentiating. Multiply each score by the
+scaled likelihood. After integration, add the scale back to the log
+likelihood once. The rule applies its own quadrature weights. Integrate
+this model directly. Wrapping it in `adaptive_problem` would apply the
+correction twice.
 
 For a scalar density-score Hessian with fixed physical nodes, save
 $s\mu$ and $sL$ at the anchor standard deviation $s$. At a trial

@@ -1149,11 +1149,16 @@ inputs throw <code>std::invalid_argument</code>.</p>
 <code>supplied.n_vars()</code> columns. For each row,
 <code>apply()</code> writes the transformed node and one log correction
 <span class="math inline">\(\log|\det L| + (x^\mathsf{T}x -
-u^\mathsf{T}u)/2\)</span>. Add this correction to the conditional log
-likelihood before you choose a common scale for the value and score. The
-rule applies its own quadrature weights. Use the original integrand with
-this approach. Wrapping it in <code>adaptive_problem</code> would apply
-the correction twice.</p>
+u^\mathsf{T}u)/2\)</span>.</p>
+<p>In <code>eval()</code>, evaluate the conditional log likelihood at
+<code>u</code> and add the log correction. Choose one log scale for all
+batches and output columns of this contribution. If you use the maximum
+corrected log likelihood, find it in a first pass over all batches.</p>
+<p>Subtract that scale before exponentiating. Multiply each score by the
+scaled likelihood. After integration, add the scale back to the log
+likelihood once. The rule applies its own quadrature weights. Integrate
+this model directly. Wrapping it in <code>adaptive_problem</code> would
+apply the correction twice.</p>
 <p>For a scalar density-score Hessian with fixed physical nodes, save
 <span class="math inline">\(s\mu\)</span> and <span class="math inline">\(sL\)</span> at the anchor standard deviation <span class="math inline">\(s\)</span>. At a trial standard deviation <span class="math inline">\(s_2\)</span>, divide both saved quantities by
 <span class="math inline">\(s_2\)</span> before you construct the
