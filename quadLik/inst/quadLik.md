@@ -478,7 +478,7 @@ checks
 timing[["elapsed"]]
 ```
 
-    ## [1] 1.5
+    ## [1] 1.364
 
 Each row shows the results for one coefficient vector. The last number
 gives the elapsed time in seconds for all six checks. If a check fails,
@@ -717,11 +717,11 @@ data.frame(rule = c("Tensor", "Genz–Keister"), order_or_level = c(order, level
 ```
 
     ##           rule order_or_level points max_gradient_error median_us
-    ## 1       Tensor              6   7776       9.992947e-08  2271.136
-    ## 2 Genz–Keister              7   2033       4.850810e-08   787.932
+    ## 1       Tensor              6   7776       9.992947e-08  2116.367
+    ## 2 Genz–Keister              7   2033       4.850810e-08   523.038
 
 Both rules meet the gradient target. Genz–Keister visits 2,033 points
-per call and tensor visits 7,776. At this accuracy, Genz–Keister was 2.9
+per call and tensor visits 7,776. At this accuracy, Genz–Keister was 4
 times as fast in this run. The [five-model
 benchmark](https://github.com/boennecd/quadLik/blob/main/quadLik/benchmark/README.md) also compares other orders and
 includes grid construction.
