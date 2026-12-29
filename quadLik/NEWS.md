@@ -1,3 +1,10 @@
 # quadLik 0.1.0
 
 This is the first release of quadLik.
+
+* For positive likelihoods, supply the log likelihood, score and optional
+  log Hessian in `eval_log()`. Use the same callback for each factor in
+  `likelihood_product`. The Gaussian rules combine the log contributions
+  before exponentiation. Call `log_likelihood()` with the rule to keep
+  the result on the log scale when the raw likelihood is too small.
+* Mixed multinomial logit terms support large finite predictors.

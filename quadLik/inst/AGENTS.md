@@ -52,11 +52,10 @@ at each supplied random effect vector. Integrate over the random effects
 and return one expectation per requested prediction on its original scale.
 
 For maximum likelihood, call the compiled function once per trial parameter
-vector and loop over the clusters in C++. Have `eval()` return the conditional
-likelihood of a cluster and its parameter derivatives at each supplied
-random effect vector. quadLik integrates these quantities together.
-Use `quadLik::log_likelihood()` to convert the integrated results to the
-log scale before summing over independent clusters.
+vector and loop over the clusters in C++. For positive likelihoods,
+supply a batch of conditional log likelihoods and parameter derivatives
+in `eval_log()`. Use `quadLik::log_likelihood(rule, problem, workspace, d)`
+to get one marginal log likelihood, score and Hessian per cluster.
 
 To estimate all coefficients and the covariance matrix, follow
 [Estimate the coefficients and covariance together](#estimate-the-coefficients-and-covariance-together).
@@ -87,7 +86,10 @@ For `Rcpp::sourceCpp()`, use C++17 and these lines.
 
 ## Choose the rule and whether to adapt it
 
-For fixed quadrature, implement `n_vars()`, `n_out()` and `eval()`.
+For fixed quadrature, implement `n_vars()`, `n_out()` and a batch callback.
+Use `eval_log()` for positive likelihoods. For signed functions or genuine
+zeros with undefined log derivatives, implement ordinary `eval()` for the
+whole integrand.
 
 - In low dimensions, try tensor Gauss-Hermite quadrature (GHQ) with
   `quadLik::gaussian::hermite{order}`. It uses `order^dimension` nodes.
@@ -130,26 +132,33 @@ unless a smooth positive component can guide adaptation.
 
 ## Return likelihood derivatives at each node
 
-Use `quadLik::arma_integrand`. In `eval()`, each row of points is one node.
-Return one row per node. For p conditional parameters, use
-`n_out() = 1 + p + p*p`. Exclude the covariance entries here.
-Let f be the positive integrand, s the parameter gradient of log f, and H
-its parameter Hessian. Return these columns in order.
+Derive from `quadLik::arma_integrand` or `quadLik::integrand`.
+Select the log layout in the base constructor. For example, use
+`arma_integrand(quadLik::likelihood_outputs::value_gradient_hessian)`.
+In `eval_log()`, return one row per node. For p conditional parameters,
+set `n_out() = 1 + p + p*p`. Exclude the covariance entries here.
+For a positive likelihood f, supply these columns in order.
 
 ```text
-f,  f s,  vec(f (H + s s'))
+log f,  gradient of log f,  full column-major Hessian of log f
 ```
 
-Use the full Hessian in column-major order, including both mixed blocks.
-For stability, subtract a fixed log scale per cluster and restore it after
-taking the log. Hold the scale fixed during differentiation.
+Return both mixed blocks. Use the same interface for a new factor.
+For the pointer interface, write entry j for node i at `out[i + n*j]`
+with n nodes and zero-based indices. See the worked examples in `quadLik.md`.
+
+quadLik adds the log factors, the adaptive correction and any fixed-reference
+density ratio before it exponentiates. The ordinary covariance transform
+needs no density ratio. Let quadLik set one common scale across all batches.
+It uses the outer product of scores to form the raw second derivatives.
+Do not multiply the scores by f or add the outer product in `eval_log()`.
 
 For adaptive quadrature, implement `log_integrand()`,
 `log_integrand_grad()` (value and gradient) and `log_integrand_hess()`.
 Differentiate the conditional log likelihood with respect to the random
 effects u, or the reduced variables v if you changed coordinates. These
 derivatives help locate the mode and scale the quadrature nodes.
-The derivatives in `eval()` are with respect to the model parameters.
+The derivatives in `eval_log()` are with respect to the model parameters.
 
 ## Keep the model and workspace valid
 
@@ -187,7 +196,7 @@ evaluate the conditional model with the current coefficients.
 and both coefficient–covariance blocks.
 
 Use your conditional model as `cluster` in the following code.
-Its `eval()` must return the value, gradient and full Hessian.
+Its `eval_log()` must return the log likelihood, score and full log Hessian.
 
 ```cpp
 using namespace quadLik::gaussian;
@@ -200,8 +209,8 @@ auto result = quadLik::log_likelihood(hermite{order}, adapted, workspace,
 
 For separate factors, construct `cluster` as follows before you call
 `rescale_problem`. Use the same random effect coordinates for both factors.
-Each must return its own raw derivatives directly in `eval()`, without
-`post_process()`. The product forms the mixed blocks from the two gradients.
+Each factor must use the same log layout. Supply its log derivatives
+directly in `eval_log()`. The product keeps the parameter blocks in factor order.
 Apply the Gaussian transformation once to the product.
 
 ```cpp
@@ -229,7 +238,7 @@ Next come `S[lower.tri(x = S, diag = TRUE)]` in column order. For K = 2 these ar
 S11, S21 and S22. The S21 derivative already accounts for both symmetric
 entries. The full d by d Hessian includes both mixed blocks.
 
-For gradients alone, return the value and p derivatives from `eval()` and
+For gradients alone, return the log likelihood and p scores from `eval_log()` and
 select `quadLik::likelihood_outputs::value_gradient`. Use the same layout
 for all factors and the covariance wrapper. Omitting the layout on the
 product selects gradient mode. Omitting it on the wrapper fixes S.
@@ -243,10 +252,11 @@ Use the C++ helpers in `quadLik/likelihood.h` after integration. They check
 the likelihood and handle numerical extremes in the Hessian. Supply the
 number d of local parameters, including the unique covariance entries.
 
-- For the raw vector from `integrate()`, call
+- Prefer `quadLik::log_likelihood(rule, problem, workspace, d)` for a positive
+  likelihood. It restores the shift once in the log likelihood, even when
+  the raw integral would underflow. Add these results directly across clusters.
+- For an existing positive, finite raw vector from `integrate()`, call
   `quadLik::log_likelihood(result.data(), result.size(), d)` once, in place.
-  Alternatively, use `quadLik::log_likelihood(rule, problem, workspace, d)`
-  to integrate and transform in one call.
 - For independent clusters in the same parameter coordinates, initialize a
   separate vector `total` to zero. Call
   `quadLik::add_log_likelihood(total.data(), raw.data(), raw.size(), d)`
@@ -255,8 +265,7 @@ number d of local parameters, including the unique covariance entries.
   first. Map its derivatives back as shown below. Then sum the mapped results.
 
 For integrated outputs L, D and Q, the transform gives `log L`,
-`g = D / L` and `H = Q / L - g g'`. Restore any fixed log scale once per
-cluster. Keep `integrate_at` in the derivative check on the raw likelihood scale.
+`g = D / L` and `H = Q / L - g g'`. Keep `integrate_at` in the derivative check on the raw likelihood scale.
 
 For `S = B Sigma B'`, form one Jacobian column per unique entry of Sigma.
 Set E to zero except for a one at that entry and its reflection. Set a
