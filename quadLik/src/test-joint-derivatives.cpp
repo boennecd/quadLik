@@ -128,6 +128,8 @@ context("Joint likelihood derivatives") {
     expect_true(saved.points[0] == 0.);
     expect_true(saved.mass[0] == 0.);
     expect_true(std::abs(arma::accu(saved.mass) - 1.) < 1e-12);
+    auto log = log_likelihood(genz_keister{2}, zero_at_origin{}, mem, 1, 1);
+    expect_true(std::abs(log[0]) < 1e-12);
   }
 
   test_that("products and covariance give every block in parameter order") {
@@ -325,71 +327,21 @@ context("Joint likelihood derivatives") {
     CATCH_REQUIRE_THROWS_AS(integrands::likelihood_product({&term}), std::invalid_argument);
   }
 
-  test_that("raw derivatives can be representable when the likelihood is not") {
-    // A linear likelihood has zero second derivative, even at a point
-    // where its value and gradient are both beyond the range of double.
-    double linear[]{800., 1., -1.};
-    likelihood_detail::exponentiate(linear, 1, 3, full);
-    expect_true(linear[2] == 0.);
-
-    struct factor final : integrand {
-      double z, score;
-      factor(double z, double s, likelihood_outputs layout) : integrand(layout), z(z), score(s) {}
-      size_t n_vars() const override { return 1; }
-      size_t n_out() const override { return log_layout() == full ? 3 : 2; }
-      void eval_log(double const *, size_t n, double *out, simple_mem_stack<double> &) const override {
-        std::fill_n(out, n, z);
-        std::fill_n(out+n, n, score);
-        if(n_out() == 3) std::fill_n(out+2*n, n, 0.);
-      }
-    };
-    simple_mem_stack<double> mem;
-    for(auto layout : {gradient, full}) {
-      // At parameter zero, f(t) = a * exp(t/a) gives f(0) = a and f'(0) = 1.
-      for(double a : {1e-200, 1e200}) {
-        factor f(std::log(a), 1/a, layout), g(std::log(3.), 0., layout);
-        auto single = integrate(hermite{1}, f, mem);
-        expect_true(std::abs(single[1] - 1.) < 1e-12);
-        if(layout == full)
-          expect_true(std::abs(single[2]*a - 1.) < 1e-12);
-        integrands::likelihood_product product({&f, &f, &g}, layout);
-        auto raw = quadLik::eval(product, arma::mat(1,1,arma::fill::zeros), mem);
-        expect_true((a < 1 ? raw[0] == 0 : std::isinf(raw[0])));
-        for(size_t j : {1,2}) expect_true(std::abs(raw[j]/a - 3.) < 1e-12);
-        expect_true(raw[3] == 0.);
-        if(layout == full)
-          for(size_t j : {4,5,7,8}) expect_true(std::abs(raw[j]-3.) < 1e-12);
-      }
-    }
-  }
-
-  test_that("a small likelihood offsets a large score product across batches") {
+  test_that("saved masses stay on the raw scale across widely separated log values") {
     struct tail final : integrand {
-      double z, score, other;
-      tail(double z, double score, double other = 0.)
-        : integrand(full), z(z), score(score), other(other) {}
+      tail() : integrand(full) {}
       size_t n_vars() const override { return 2; }
       size_t n_out() const override { return 3; }
       void eval_log(double const *x, size_t n, double *out, simple_mem_stack<double> &) const override {
         for(size_t k = 0; k < n; ++k) {
-          out[k] = x[k] < 0 ? z : other;
-          out[k+n] = x[k] < 0 ? score : 0.;
+          out[k] = x[k] < 0 ? -700. : 700.;
+          out[k+n] = x[k] < 0 ? 2. : 0.;
           out[k+2*n] = 0.;
         }
       }
-    };
+    } term;
     simple_mem_stack<double> mem;
-    // The small term is negligible in the value. It supplies all derivatives.
-    // In separate batches s^2 can overflow or the scale change can underflow.
-    for(size_t batch : {2, 128})
-      for(auto const &term : {tail(-600., std::exp(400.)), tail(-800., std::exp(340.))}) {
-        auto log = log_likelihood(hermite{2}, term, mem, 1, batch);
-        expect_true(std::abs(log[1]/std::exp(term.z + std::log(term.score)) - 1.) < 1e-12);
-        expect_true(std::abs(log[2]/std::exp(term.z + 2*std::log(term.score)) - 1.) < 1e-12);
-      }
-
     // Keep the small raw derivatives even though exp(-700 - 700) is zero.
-    tail const term(-700., 2., 700.);
     auto raw = integrate(hermite{2}, term, mem);
     expect_true(std::abs(raw[1]/std::exp(-700.) - 1.) < 1e-12);
     expect_true(std::abs(raw[2]/std::exp(-700.) - 2.) < 1e-12);

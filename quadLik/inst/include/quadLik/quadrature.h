@@ -88,11 +88,9 @@ public:
 
   virtual ~integrand() = default;
 
-  /// Evaluate on the scale selected by the constructor, optionally saving points.
-  void eval_batch(double const *points, size_t n, double *out, simple_mem_stack<double> &mem,
-                  double *saved = nullptr, size_t stride = 0) const {
-    if(saved) eval_with_points(points, n, out, mem, saved, stride);
-    else if(log_outputs) eval_log(points, n, out, mem);
+  /// Evaluate on the scale selected by the constructor.
+  void eval_batch(double const *points, size_t n, double *out, simple_mem_stack<double> &mem) const {
+    if(log_outputs) eval_log(points, n, out, mem);
     else eval(points, n, out, mem);
   }
 
@@ -266,70 +264,28 @@ inline size_t parameter_count(size_t outputs, likelihood_outputs layout) {
   return p;
 }
 
-// A derivative may fit even when the value or a score product does not.
-// Even exp(z/2) can underflow before multiplication by a large score.
-struct split_exponential {
-  double root;
-  explicit split_exponential(double z) : root(std::exp(z/4)) {}
-
-  double half(double x) const { return x == 0. || root == 0. ? 0. : (x*root)*root; }
-  double times(double x) const { return half(half(x)); }
-  double hessian(double h, double a, double b) const {
-    // Preserve cancellation with the log Hessian whenever possible.
-    double const product = a*b;
-    if(std::isnormal(product) || a == 0 || b == 0)
-      return times(h + product);
-    return times(h) + half(a)*half(b);
-  }
-};
-
-// Convert log derivatives in place. Process ordinary nodes by column so
-// that the scores stay available until the entire Hessian is complete.
+// Convert log f, score s and log Hessian H to v, v*s and v*(H + s*s').
+// Keep the scores intact until all Hessian entries have been formed.
+// The score products and scaled contributions must fit in a double.
 inline void exponentiate(double *out, size_t n, size_t width,
-                         likelihood_outputs layout, double shift = 0., bool check_scores = true) {
-  auto const p = parameter_count(width, layout);
-  bool const second = layout == likelihood_outputs::value_gradient_hessian;
-  size_t start = 0;
-  auto convert = [&](size_t end) {
-    if(start == end) return;
-    if(second)
-      for(size_t j = 0; j < p; ++j)
-        for(size_t i = 0; i < p; ++i) {
-          auto h = out + (1+p+i+j*p)*n;
-          auto si = out + (1+i)*n, sj = out + (1+j)*n;
-          for(size_t k = start; k < end; ++k)
-            h[k] = out[k]*(h[k] + si[k]*sj[k]);
-        }
-    for(size_t j = 1; j <= p; ++j)
-      for(size_t k = start; k < end; ++k)
-        out[k+j*n] *= out[k];
-  };
+                         likelihood_outputs layout, double shift = 0.) {
+  size_t const p = parameter_count(width, layout);
   for(size_t k = 0; k < n; ++k) {
-    double const z = out[k] - shift;
-    // Keep exp(z) and products of nonzero scores in the normal range.
-    bool extreme = std::abs(z) > 700.;
-    if(second && check_scores)
-      for(size_t j = 1; j <= p && !extreme; ++j) {
-        double const s = std::abs(out[k+j*n]);
-        extreme = s > 1e150 || (s != 0 && s < 1e-150);
-      }
-    if(!p || !extreme) {
-      out[k] = std::exp(z);
-      continue;
-    }
-    convert(k);
-    start = k+1;
-    split_exponential const factor(z);
-    if(second)
-      for(size_t j = 0; j < p; ++j)
-        for(size_t i = 0; i < p; ++i) {
-          double &h = out[k+(1+p+i+j*p)*n];
-          h = factor.hessian(h, out[k+(1+i)*n], out[k+(1+j)*n]);
-        }
-    for(size_t j = 1; j <= p; ++j) out[k+j*n] = factor.times(out[k+j*n]);
-    out[k] = factor.times(1.);
+    out[k] = std::exp(out[k] - shift);
+    if(out[k] == 0.) // Ignore undefined scores at nodes with zero mass.
+      for(size_t j = 1; j < width; ++j) out[k+j*n] = 0.;
   }
-  convert(n);
+  if(layout == likelihood_outputs::value_gradient_hessian)
+    for(size_t j = 0; j < p; ++j)
+      for(size_t i = 0; i < p; ++i) {
+        auto h = out + (1+p+i+j*p)*n;
+        auto si = out + (1+i)*n, sj = out + (1+j)*n;
+        for(size_t k = 0; k < n; ++k)
+          h[k] = out[k]*(h[k] + si[k]*sj[k]);
+      }
+  for(size_t j = 1; j <= p; ++j)
+    for(size_t k = 0; k < n; ++k)
+      out[k+j*n] *= out[k];
 }
 
 // Built-in rules can return a common log scale to log_likelihood(). A
@@ -350,18 +306,17 @@ inline void contribution_writer::record_log(size_t n, double const *out, double 
   size_t const column = save.column;
   for(size_t k = 0; k < n; ++k) {
     double &value = save.values[offset + k];
-    if(weights[k] == 0. || out[k] == -std::numeric_limits<double>::infinity()) {
+    double const v = std::exp(out[k]);
+    if(v == 0.) {
       value = 0.;
       continue;
     }
-    likelihood_detail::split_exponential const factor(out[k] + std::log(std::abs(weights[k])));
-    if(column <= p)
-      value = factor.times(column ? out[k+n*column] : 1.);
-    else {
+    value = column ? out[k+n*column] : 1.;
+    if(column > p) {
       auto const index = column - 1 - p;
-      value = factor.hessian(out[k+n*column], out[k+n*(1+index%p)], out[k+n*(1+index/p)]);
+      value += out[k+n*(1+index%p)] * out[k+n*(1+index/p)];
     }
-    if(weights[k] < 0.) value = -value;
+    value = weights[k] * (v * value);
   }
   offset += n;
 }

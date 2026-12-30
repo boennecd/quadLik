@@ -41,6 +41,10 @@ class adaptive_problem final : public integrand  {
   arma::vec mu;
   double log_jacobian = 0.;
 
+  template<bool Save>
+  void eval_impl(double const *, size_t, double *, simple_mem_stack<double> &,
+                 double *, size_t) const;
+
 public:
   /// class used to find the mode
   class mode_problem final : public PSQN::problem {
@@ -67,13 +71,21 @@ public:
   size_t n_vars() const override { return v_n_vars; }
   size_t n_out() const override { return v_n_out; }
 
-  void eval
-  (double const *points, size_t const n_points, double * __restrict__ outs,
-   simple_mem_stack<double> &mem) const override;
-
-  void eval_log(double const *, size_t, double *, simple_mem_stack<double> &) const override;
-  void eval_with_points(double const *, size_t, double *, simple_mem_stack<double> &,
-                        double *, size_t) const override;
+  void eval(double const *x, size_t n, double *out,
+            simple_mem_stack<double> &mem) const override {
+    if(log_layout()) return integrand::eval(x, n, out, mem);
+    eval_impl<false>(x, n, out, mem, nullptr, 0);
+  }
+  void eval_log(double const *x, size_t n, double *out,
+                simple_mem_stack<double> &mem) const override {
+    if(!log_layout()) return integrand::eval_log(x, n, out, mem);
+    eval_impl<false>(x, n, out, mem, nullptr, 0);
+  }
+  void eval_with_points(double const *x, size_t n, double *out,
+                        simple_mem_stack<double> &mem,
+                        double *saved, size_t stride) const override {
+    eval_impl<true>(x, n, out, mem, saved, stride);
+  }
 
   void post_process(double *res, simple_mem_stack<double> &mem) const override;
 };
@@ -108,6 +120,10 @@ class rescale_problem final : public integrand {
   template<bool Hessian, bool Log>
   void eval_derivatives(double const *, size_t, double *, simple_mem_stack<double> &) const;
 
+  template<bool Save>
+  void eval_impl(double const *, size_t, double *, simple_mem_stack<double> &,
+                 double *, size_t) const;
+
 public:
   rescale_problem(arma::mat const &Sigma, integrand const &inner);
   rescale_problem(arma::mat const &Sigma, integrand const &inner, likelihood_outputs layout);
@@ -122,14 +138,24 @@ public:
     if(!d) throw std::logic_error("Specify a likelihood layout to count parameters");
     return d;
   }
-  void eval(double const *, size_t, double *, simple_mem_stack<double> &) const override;
+  void eval(double const *x, size_t n, double *out,
+            simple_mem_stack<double> &mem) const override {
+    if(log_layout()) return integrand::eval(x, n, out, mem);
+    eval_impl<false>(x, n, out, mem, nullptr, 0);
+  }
+  void eval_log(double const *x, size_t n, double *out,
+                simple_mem_stack<double> &mem) const override {
+    if(!log_layout()) return integrand::eval_log(x, n, out, mem);
+    eval_impl<false>(x, n, out, mem, nullptr, 0);
+  }
+  void eval_with_points(double const *x, size_t n, double *out,
+                        simple_mem_stack<double> &mem,
+                        double *saved, size_t stride) const override {
+    eval_impl<true>(x, n, out, mem, saved, stride);
+  }
   double log_integrand(double const *, simple_mem_stack<double> &) const override;
   double log_integrand_grad(double const *, double *, simple_mem_stack<double> &) const override;
   void log_integrand_hess(double const *, double *, simple_mem_stack<double> &) const override;
-  void eval_log(double const *, size_t, double *, simple_mem_stack<double> &) const override;
-  void eval_with_points(double const *, size_t, double *, simple_mem_stack<double> &,
-                        double *, size_t) const override;
-
   void post_process(double *, simple_mem_stack<double> &) const override;
 };
 
@@ -158,6 +184,10 @@ class rescale_shift_problem final : public integrand  {
   double * rescale_center
     (double const *point, simple_mem_stack<double> &mem) const;
 
+  template<bool Save>
+  void eval_impl(double const *, size_t, double *, simple_mem_stack<double> &,
+                 double *, size_t) const;
+
 public:
   rescale_shift_problem
     (arma::mat const &Sigma, arma::vec const &m,
@@ -166,9 +196,21 @@ public:
   size_t n_vars() const override { return v_n_vars; }
   size_t n_out() const override { return v_n_out; }
 
-  void eval
-    (double const *points, size_t const n_points, double * __restrict__ outs,
-     simple_mem_stack<double> &mem) const override;
+  void eval(double const *x, size_t n, double *out,
+            simple_mem_stack<double> &mem) const override {
+    if(log_layout()) return integrand::eval(x, n, out, mem);
+    eval_impl<false>(x, n, out, mem, nullptr, 0);
+  }
+  void eval_log(double const *x, size_t n, double *out,
+                simple_mem_stack<double> &mem) const override {
+    if(!log_layout()) return integrand::eval_log(x, n, out, mem);
+    eval_impl<false>(x, n, out, mem, nullptr, 0);
+  }
+  void eval_with_points(double const *x, size_t n, double *out,
+                        simple_mem_stack<double> &mem,
+                        double *saved, size_t stride) const override {
+    eval_impl<true>(x, n, out, mem, saved, stride);
+  }
 
   double log_integrand
     (double const *point, simple_mem_stack<double> &mem) const override;
@@ -180,10 +222,6 @@ public:
   void log_integrand_hess
     (double const *point, double *hess,
      simple_mem_stack<double> &mem) const override;
-
-  void eval_log(double const *, size_t, double *, simple_mem_stack<double> &) const override;
-  void eval_with_points(double const *, size_t, double *, simple_mem_stack<double> &,
-                        double *, size_t) const override;
 
   void post_process(double *res, simple_mem_stack<double> &mem) const override;
 };

@@ -209,8 +209,12 @@ with n nodes and zero-based indices. See the worked examples in `quadLik.md`.
 
 quadLik adds the log factors, the adaptive correction and any fixed-reference
 density ratio before it exponentiates. The ordinary covariance transform
-needs no density ratio. Let quadLik set one common scale across all batches.
-It uses the outer product of scores to form the raw second derivatives.
+needs no density ratio. For `log_likelihood()`, quadLik uses one scale for
+the likelihood and all derivatives. It applies the signed weights separately.
+For `integrate()` and saved contributions, the raw node values must fit in
+a double. Both paths assume that the score products and the contributions
+on the chosen scale fit in a double. A node whose scaled likelihood rounds
+to zero contributes zero to all derivatives.
 Do not multiply the scores by f or add the outer product in `eval_log()`.
 
 For adaptive quadrature, implement `log_integrand()`,
