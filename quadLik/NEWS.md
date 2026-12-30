@@ -7,6 +7,9 @@ This is the first release of quadLik.
   `likelihood_product`. The Gaussian rules combine the log contributions
   before exponentiation. Call `log_likelihood()` with the rule to keep
   the result on the log scale when the raw likelihood is too small.
+* `check_parameter_derivatives()` checks `eval_log()` directly at the
+  supplied points for a log layout. Return `log_likelihood()` from
+  `integrate_at` to check the marginal log likelihood and its derivatives.
 * Mixed multinomial logit terms support large finite predictors.
 * In C++, use `quadLik::n_points()` to size your buffers. Pass
   `quadLik::save_contributions()` to `quadLik::integrate()` to save the

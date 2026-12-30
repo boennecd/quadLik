@@ -198,11 +198,19 @@ receive const views of the input buffers. Treat the views and their
 aliases as read-only. Use them only during the call. Return owning
 results by value.
 
-For a positive likelihood, select a layout in the base constructor.
-Return the conditional log likelihood in the first column of
+The base constructor selects the callback for the Gaussian rules. Use
+the default constructor for ordinary values and derivatives in `eval()`.
+For a positive likelihood, you can pass a likelihood layout to select
+`eval_log()`. You can implement both callbacks. If you supply only
+`eval_log()` with a layout, quadLik computes the raw outputs for
+`eval()` from the same derivatives.
+
+Here we return the conditional log likelihood in the first column of
 `eval_log()`. For derivatives, append the score $s = X^\top(y - \mu)$
 and the log Hessian $H = -X^\top \mathrm{diag}(\mu)X$ in column-major
-order. The adaptive callbacks differentiate with respect to $u$.
+order. The adaptive callbacks differentiate with respect to $u$. They
+use the same residuals and means, with $Z$ in place of $X$ in both
+formulas.
 
 quadLik adds the Gaussian corrections before it exponentiates the log
 likelihood. It uses one scale for the value, gradient and Hessian across
@@ -342,7 +350,7 @@ bool check_likelihood(
     return poisson_cluster(arma::vec(par), y, X, Z, true);
   };
   auto integrate_at = [&](const quadLik::integrand &cluster) {
-    return integrate_cluster(cluster, Sigma, k, false, adaptive, workspace, false, beta.size());
+    return integrate_cluster(cluster, Sigma, k, false, adaptive, workspace, true, beta.size());
   };
   const auto result = check_parameter_derivatives(
     make_problem, integrate_at, likelihood_outputs::value_gradient_hessian,
@@ -445,10 +453,16 @@ and component indices, derivative order, and both values.
 ## Check the likelihood derivatives before fitting
 
 Call `check_parameter_derivatives()` separately for the model
-parameters. It compares the gradient and Hessian with finite differences
-of the integrated likelihood. Here the covariance is known, so we vary
-only $\beta$. We also supply two random-effect points to check the
-conditional likelihood derivatives at those points.
+parameters. The checker differentiates the first output of
+`integrate_at` numerically. Here we return the marginal log likelihood,
+score and Hessian from `quadLik::log_likelihood()`. You can return the
+raw outputs of `quadLik::integrate()` instead. Use the log scale if the
+raw likelihood could round to zero and hide a derivative error.
+
+The covariance is known, so we vary only $\beta$. We also supply two
+random-effect points. The checker uses `eval_log()` directly at these
+points for a log layout and `eval()` otherwise. This choice is
+independent of the scale of the integral.
 
 Omit the points after `workspace` to check only the integrated
 derivatives. Use this default when you estimate the covariance with
@@ -484,7 +498,7 @@ checks
 timing[["elapsed"]]
 ```
 
-    ## [1] 1.364
+    ## [1] 1.958
 
 Each row shows the results for one coefficient vector. The last number
 gives the elapsed time in seconds for all six checks. If a check fails,
@@ -723,11 +737,11 @@ data.frame(rule = c("Tensor", "Genz–Keister"), order_or_level = c(order, level
 ```
 
     ##           rule order_or_level points max_gradient_error median_us
-    ## 1       Tensor              6   7776       9.992947e-08  2116.367
-    ## 2 Genz–Keister              7   2033       4.850810e-08   523.038
+    ## 1       Tensor              6   7776       9.992947e-08  2816.058
+    ## 2 Genz–Keister              7   2033       4.850810e-08   753.300
 
 Both rules meet the gradient target. Genz–Keister visits 2,033 points
-per call and tensor visits 7,776. At this accuracy, Genz–Keister was 4
+per call and tensor visits 7,776. At this accuracy, Genz–Keister was 3.7
 times as fast in this run. The [five-model
 benchmark](quadLik/benchmark/README.md) also compares other orders and
 includes grid construction.

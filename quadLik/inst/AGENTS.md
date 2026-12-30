@@ -98,6 +98,11 @@ Use `eval_log()` for positive likelihoods. For signed functions or genuine
 zeros with undefined log derivatives, implement ordinary `eval()` for the
 whole integrand.
 
+The base constructor selects the callback for the Gaussian rules. The
+default constructor selects `eval()`. Pass a likelihood layout to select
+`eval_log()`. You can implement both callbacks. If you supply only
+`eval_log()` with a layout, quadLik computes the raw outputs for `eval()`.
+
 - In low dimensions, try tensor Gauss-Hermite quadrature (GHQ) with
   `quadLik::gaussian::hermite{order}`. It uses `order^dimension` nodes.
 - For likelihoods, start with **adaptive GHQ**.
@@ -148,6 +153,7 @@ You can reuse them after you finish with the results.
   any adaptation, scaling and shift.
 - `mass[i]` includes the rule weight and all corrections to the selected
   output. Its sum over i gives the raw integral before `post_process()`.
+  Even with a log layout, each saved mass must fit on the raw scale.
   The call returns the usual processed sums. To get the original rule
   weights, integrate a constant one without transformations.
 - For a likelihood in column zero, divide the masses by their positive,
@@ -319,7 +325,7 @@ number d of local parameters, including the unique covariance entries.
   first. Map its derivatives back as shown below. Then sum the mapped results.
 
 For integrated outputs L, D and Q, the transform gives `log L`,
-`g = D / L` and `H = Q / L - g g'`. Keep `integrate_at` in the derivative check on the raw likelihood scale.
+`g = D / L` and `H = Q / L - g g'`.
 
 For `S = B Sigma B'`, form one Jacobian column per unique entry of Sigma.
 Set E to zero except for a one at that entry and its reflection. Set a
@@ -340,7 +346,8 @@ Keep each perturbed covariance positive definite. The checks are independent.
    respect to the random effects. Include zero and nonzero standardized points.
 2. Call `check_parameter_derivatives()` for fixed or adaptive quadrature.
    It checks the gradient and optional Hessian against finite differences
-   of the raw integral. By default, it checks only the integral.
+   of the first output of `integrate_at`. By default, it checks only the
+   integral.
 
 `theta` contains the parameter values at which you want to check derivatives.
 For joint estimation, start with the conditional coefficients `beta`.
@@ -349,7 +356,12 @@ two random effects, use `{beta[0], beta[1], S(0,0), S(1,0), S(1,1)}`.
 
 The checker perturbs `theta` and calls two functions that you supply.
 `make_problem(x)` builds the model for each trial vector x.
-`integrate_at(problem)` returns the raw integral and its derivatives.
+For `integrate_at(problem)`, return the marginal log likelihood and its
+derivatives from `quadLik::log_likelihood()` or the raw outputs from
+`quadLik::integrate()`. Prefer the log scale for small likelihoods.
+If a raw likelihood rounds to zero, its derivatives can also round to
+zero and hide an error.
+
 Construct `adaptive_problem` inside this function. Its constructor finds
 the mode and uses the local curvature to set the spread of the nodes
 for that trial model.
@@ -388,7 +400,7 @@ auto make_problem = [&](const std::vector<double>& x) {
 };
 auto integrate_at = [&](const quadLik::integrand& problem) {
   adaptive_problem adapted(problem, workspace);
-  return quadLik::integrate(hermite{order}, adapted, workspace);
+  return quadLik::log_likelihood(hermite{order}, adapted, workspace, theta.size());
 };
 std::vector<std::vector<double>> points{
   std::vector<double>(S.n_rows, 0.), std::vector<double>(S.n_rows, .25)
@@ -404,9 +416,10 @@ source, order, point, component and values. For fixed quadrature, omit
 the mode check and integrate `problem` directly.
 For a product, keep the individual factors alive as well as the product.
 
-To check the parameter derivatives of `eval()` at individual nodes as well,
-pass `points` after `workspace`. This can reveal errors that cancel during
-integration.
+To check the parameter derivatives at individual nodes as well, pass
+`points` after `workspace`. The point check uses `eval_log()` for a log
+layout and `eval()` otherwise, independently of the scale of the integral.
+This can reveal errors that cancel during integration.
 When you vary covariance entries, use `rescale_problem(T, inner, layout, S)`
 for this check. Keep the reference covariance S fixed as T changes. This
 keeps the random effects at each node fixed. The Gaussian density ratio
