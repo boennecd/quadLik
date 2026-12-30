@@ -269,35 +269,68 @@ context("Reusable Gaussian transforms") {
 
   test_that("identity can mean success or either fallback") {
     struct constant final : integrand {
-      double curvature = 0.;
-      size_t n_vars() const override { return 1; }
+      arma::mat curvature = arma::zeros<arma::mat>(1, 1);
+      size_t n_vars() const override { return curvature.n_rows; }
       size_t n_out() const override { return 1; }
       void eval(double const *, size_t n, double *out, simple_mem_stack<double> &) const override {
         std::fill_n(out, n, 1.);
       }
       double log_integrand(double const *, simple_mem_stack<double> &) const override { return 0.; }
       double log_integrand_grad(double const *, double *g, simple_mem_stack<double> &) const override {
-        *g = 0.;
+        std::fill_n(g, n_vars(), 0.);
         return 0.;
       }
       void log_integrand_hess(double const *, double *H, simple_mem_stack<double> &) const override {
-        *H = curvature;
+        std::copy(curvature.begin(), curvature.end(), H);
       }
     } f;
     simple_mem_stack<double> mem;
     auto check = [&](adaptive_problem const &problem, adaptation_status expected) {
       auto const &map = problem.transform();
       expect_true(map.status() == expected);
-      expect_true(map.mode()[0] == 0.);
-      expect_true(map.lower_factor()[0] == 1.);
+      expect_true(map.mode().is_zero());
+      expect_true(arma::approx_equal(map.lower_factor(), arma::eye(f.n_vars(), f.n_vars()),
+                                     "absdiff", 0.));
       expect_true(map.log_det() == 0.);
       expect_true(std::abs(integrate(hermite{5}, problem, mem)[0] - 1.) < 1e-14);
     };
     check(adaptive_problem(f, mem), adaptation_status::success);
     check(adaptive_problem(f, mem, 1e-6, 0), adaptation_status::optimizer_failure);
-    f.curvature = 1.;
+    double const inf = std::numeric_limits<double>::infinity();
+    for(double h : {1., 2., inf, -inf, std::numeric_limits<double>::quiet_NaN()}) {
+      f.curvature[0] = h;
+      check(adaptive_problem(f, mem), adaptation_status::invalid_curvature);
+    }
+
+    // At a stationary point, vary only the Hessian returned by the callback.
+    // The prior adds one to the negative log curvature.
+    f.curvature[0] = -3.;
+    adaptive_transform const scalar(f, mem);
+    expect_true(scalar.status() == adaptation_status::success);
+    expect_true(scalar.lower_factor()[0] == .5);
+    expect_true(std::abs(scalar.log_det() - std::log(.5)) < 1e-15);
+
+    // Precision [5,b; b,1] exercises both the direct and LAPACK paths.
+    for(double b : {1., 2.}) {
+      f.curvature = {{-4., -b}, {-b, 0.}};
+      adaptive_transform const map(f, mem);
+      double const x = 1. / std::sqrt(5. - b*b);
+      arma::mat const expected{{x, 0.}, {-b*x, 1.}};
+      expect_true(map.status() == adaptation_status::success);
+      expect_true(arma::approx_equal(map.lower_factor(), expected, "absdiff", 1e-14));
+      expect_true(std::abs(map.log_det() - std::log(x)) < 1e-14);
+    }
+
+    f.curvature = {{-1., 1.}, {1., -1.}};
+    for(double delta : {0., 1e-13}) {
+      f.curvature(0,1) = 1. + delta;
+      expect_true(adaptive_transform(f, mem).status() == adaptation_status::success);
+    }
+    f.curvature(0,1) = 1.01;
     check(adaptive_problem(f, mem), adaptation_status::invalid_curvature);
-    f.curvature = std::numeric_limits<double>::infinity();
+    f.curvature(0,1) = inf;
+    check(adaptive_problem(f, mem), adaptation_status::invalid_curvature);
+    f.curvature = {{0., 2.}, {2., 0.}};
     check(adaptive_problem(f, mem), adaptation_status::invalid_curvature);
   }
 

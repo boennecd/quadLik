@@ -23,12 +23,11 @@ inline double adaptive_problem::mode_problem::grad
   (double const * __restrict__ val, double * __restrict__ gr){
   simple_mem_stack<double>::scope callback_memory(mem);
   double const out{-problem.log_integrand_grad(val, gr, mem)};
-  std::for_each(gr, gr + size(), [](double &res){ res *= -1; });
 
   double extra_term{};
   for(PSQN::psqn_uint i = 0; i < size(); ++i){
     extra_term += val[i] * val[i];
-    gr[i] += val[i];
+    gr[i] = val[i] - gr[i];
   }
   extra_term /= 2;
 
@@ -60,6 +59,25 @@ inline adaptive_transform::adaptive_transform(arma::vec const &mode, arma::mat c
     log_jacobian += std::log(L(j,j));
 }
 
+namespace detail {
+inline bool factor_adaptive_covariance(arma::mat &L, arma::mat const &cov) {
+  // Unroll the two Cholesky steps when at least half the second variance
+  // remains after subtraction. Leave stronger correlations to LAPACK.
+  if(cov.n_rows == 2 && cov(0,0) > 0. && cov(1,1) > 0.) {
+    double const x = std::sqrt(cov(0,0)), y = cov(1,0) / x;
+    if(y*y <= .5 * cov(1,1)) {
+      L.set_size(2, 2);
+      L(0,0) = x;
+      L(1,0) = y;
+      L(0,1) = 0.;
+      L(1,1) = std::sqrt(cov(1,1) - y*y);
+      return true;
+    }
+  }
+  return arma::chol(L, cov, "lower");
+}
+} // namespace detail
+
 inline adaptive_transform::adaptive_transform(
     integrand const &problem, simple_mem_stack<double> &mem,
     double rel_eps, PSQN::psqn_uint max_it, double c1, double c2, double gr_tol) {
@@ -75,11 +93,22 @@ inline adaptive_transform::adaptive_transform(
                               rel_eps, max_it, c1, c2, 0L, gr_tol);
   if(fit.info != PSQN::info_code::converged || !std::isfinite(fit.value) || !mu.is_finite())
     state = adaptation_status::optimizer_failure;
-  else {
+  else if(d == 1) {
+    double precision;
+    objective.hess(mu.memptr(), &precision);
+    if(precision > 0. && std::isfinite(precision)) {
+      L.set_size(1, 1);
+      L[0] = std::sqrt(1. / precision);
+      log_jacobian = std::log(L[0]);
+      return;
+    }
+    state = adaptation_status::invalid_curvature;
+  } else {
     arma::mat H(mem.get(2*d*d), d, d, false), inverse(H.end(), d, d, false);
     objective.hess(mu.memptr(), H.memptr());
-    if(H.is_finite() && H.is_symmetric(1e-12) && arma::inv_sympd(inverse, H) &&
-       inverse.is_finite() && arma::chol(L, inverse, "lower") && valid_factor()) {
+    if(H.is_finite() && (H.is_symmetric() || H.is_symmetric(1e-12)) &&
+       arma::inv_sympd(inverse, H) && inverse.is_finite() &&
+       detail::factor_adaptive_covariance(L, inverse) && L.is_finite()) {
       for(size_t j = 0; j < d; ++j)
         log_jacobian += std::log(L(j,j));
       return;
