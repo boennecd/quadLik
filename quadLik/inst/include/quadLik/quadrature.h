@@ -184,13 +184,15 @@ private:
     problem.eval_with_points(points, n, out, mem, save.points + offset, rows);
   }
 
-  double *record(size_t n, double const *out, double const *weights) {
+  void record_log(size_t n, double const *out, double const *weights,
+                  likelihood_outputs layout);
+
+  void record(size_t n, double const *out, double const *weights) {
     auto const column = out + save.column * n;
     auto values = save.values + offset;
     for(size_t i = 0; i < n; ++i)
       values[i] = weights[i] * column[i];
     offset += n;
-    return values;
   }
 
 public:
@@ -200,17 +202,26 @@ public:
   }
 };
 
-/// Opt in to saving contributions. Ordinary calls need no point count,
-/// storage checks or writes. Integration still produces the processed sums.
-template<class Rule, class... Options>
-inline void integrate(double *out, Rule const &rule, integrand const &problem,
-                      simple_mem_stack<double> &workspace, save_contributions save,
-                      Options&&... options) {
+namespace likelihood_detail {
+/// Pass the same options through for raw and log results. Only the saving
+/// overload needs a point count and a writer for the duration of the rule.
+template<class Output, class Rule, class... Options>
+inline void dispatch(Output out, Rule const &rule, integrand const &problem,
+                     simple_mem_stack<double> &workspace, save_contributions save,
+                     Options&&... options) {
   simple_mem_stack<double>::scope rule_memory(workspace);
   contribution_writer writer(problem, n_points(rule, problem.n_vars()), save, out);
   integrate_rule(out, rule, problem, workspace, writer, std::forward<Options>(options)...);
   writer.finish();
 }
+
+template<class Output, class Rule, class... Options>
+inline void dispatch(Output out, Rule const &rule, integrand const &problem,
+                     simple_mem_stack<double> &workspace, Options&&... options) {
+  simple_mem_stack<double>::scope rule_memory(workspace);
+  integrate_rule(out, rule, problem, workspace, std::forward<Options>(options)...);
+}
+} // namespace likelihood_detail
 
 /// A rule defines integrate_rule(out, rule, problem, workspace, ...) in its
 /// own namespace. It writes one value per output and calls post_process().
@@ -220,8 +231,7 @@ inline void integrate(double *out, Rule const &rule, integrand const &problem,
 template<class Rule, class... Options>
 inline void integrate(double *out, Rule const &rule, integrand const &problem,
                       simple_mem_stack<double> &workspace, Options&&... options) {
-  simple_mem_stack<double>::scope rule_memory(workspace);
-  integrate_rule(out, rule, problem, workspace, std::forward<Options>(options)...);
+  likelihood_detail::dispatch(out, rule, problem, workspace, std::forward<Options>(options)...);
 }
 
 template<class Rule, class... Options>
@@ -256,10 +266,27 @@ inline size_t parameter_count(size_t outputs, likelihood_outputs layout) {
   return p;
 }
 
+// A derivative may fit even when the value or a score product does not.
+// Even exp(z/2) can underflow before multiplication by a large score.
+struct split_exponential {
+  double root;
+  explicit split_exponential(double z) : root(std::exp(z/4)) {}
+
+  double half(double x) const { return x == 0. || root == 0. ? 0. : (x*root)*root; }
+  double times(double x) const { return half(half(x)); }
+  double hessian(double h, double a, double b) const {
+    // Preserve cancellation with the log Hessian whenever possible.
+    double const product = a*b;
+    if(std::isnormal(product) || a == 0 || b == 0)
+      return times(h + product);
+    return times(h) + half(a)*half(b);
+  }
+};
+
 // Convert log derivatives in place. Process ordinary nodes by column so
 // that the scores stay available until the entire Hessian is complete.
 inline void exponentiate(double *out, size_t n, size_t width,
-                         likelihood_outputs layout, double shift = 0.) {
+                         likelihood_outputs layout, double shift = 0., bool check_scores = true) {
   auto const p = parameter_count(width, layout);
   bool const second = layout == likelihood_outputs::value_gradient_hessian;
   size_t start = 0;
@@ -281,7 +308,7 @@ inline void exponentiate(double *out, size_t n, size_t width,
     double const z = out[k] - shift;
     // Keep exp(z) and products of nonzero scores in the normal range.
     bool extreme = std::abs(z) > 700.;
-    if(second)
+    if(second && check_scores)
       for(size_t j = 1; j <= p && !extreme; ++j) {
         double const s = std::abs(out[k+j*n]);
         extreme = s > 1e150 || (s != 0 && s < 1e-150);
@@ -292,29 +319,15 @@ inline void exponentiate(double *out, size_t n, size_t width,
     }
     convert(k);
     start = k+1;
-    // Near the limits of double, a derivative can still be representable
-    // when the value is not. Split exp(z) into four identical factors.
-    // Even exp(z/2) can underflow before it multiplies a large score.
-    double const root = std::exp(z/4);
-    if(root == 0) {
-      for(size_t j = 0; j < width; ++j) out[k+j*n] = 0.;
-      continue;
-    }
-    auto half = [root](double v) { return v == 0 ? 0. : (v*root)*root; };
+    split_exponential const factor(z);
     if(second)
       for(size_t j = 0; j < p; ++j)
         for(size_t i = 0; i < p; ++i) {
           double &h = out[k+(1+p+i+j*p)*n];
-          double const a = out[k+(1+i)*n], b = out[k+(1+j)*n];
-          double const product = a*b;
-          // Preserve cancellation with the log Hessian whenever possible.
-          if(std::isnormal(product) || a == 0 || b == 0)
-            h = half(half(h + product));
-          else
-            h = half(half(h)) + half(a)*half(b);
+          h = factor.hessian(h, out[k+(1+i)*n], out[k+(1+j)*n]);
         }
-    for(size_t j = 1; j <= p; ++j) out[k+j*n] = half(half(out[k+j*n]));
-    out[k] = half(half(1.));
+    for(size_t j = 1; j <= p; ++j) out[k+j*n] = factor.times(out[k+j*n]);
+    out[k] = factor.times(1.);
   }
   convert(n);
 }
@@ -328,6 +341,30 @@ struct rule_output {
   operator double *() const { return values; }
 };
 } // namespace likelihood_detail
+
+// A raw mass can fit even when it would round to zero on the scale of
+// the integral. Save only the requested column before changing the scale.
+inline void contribution_writer::record_log(size_t n, double const *out, double const *weights,
+                                            likelihood_outputs layout) {
+  size_t const p = likelihood_detail::parameter_count(problem.n_out(), layout);
+  size_t const column = save.column;
+  for(size_t k = 0; k < n; ++k) {
+    double &value = save.values[offset + k];
+    if(weights[k] == 0. || out[k] == -std::numeric_limits<double>::infinity()) {
+      value = 0.;
+      continue;
+    }
+    likelihood_detail::split_exponential const factor(out[k] + std::log(std::abs(weights[k])));
+    if(column <= p)
+      value = factor.times(column ? out[k+n*column] : 1.);
+    else {
+      auto const index = column - 1 - p;
+      value = factor.hessian(out[k+n*column], out[k+n*(1+index%p)], out[k+n*(1+index/p)]);
+    }
+    if(weights[k] < 0.) value = -value;
+  }
+  offset += n;
+}
 
 inline void contribution_writer::eval(double const *points, size_t n, double *out,
                                       simple_mem_stack<double> &mem, double const *weights) {

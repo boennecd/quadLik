@@ -414,6 +414,10 @@ auto joint = check_parameter_derivatives(make_problem, integrate_at, layout,
 Require both `mode.passed()` and `joint.passed()`. Inspect `.failures` for the
 source, order, point, component and values. For fixed quadrature, omit
 the mode check and integrate `problem` directly.
+A large constant log offset can make second differences sensitive to roundoff.
+For example, near a log likelihood of -1000, compare the default step of
+0.001 with 0.0625. Keep all perturbed parameters valid and check that
+the numerical Hessian stabilizes as you vary the step.
 For a product, keep the individual factors alive as well as the product.
 
 To check the parameter derivatives at individual nodes as well, pass

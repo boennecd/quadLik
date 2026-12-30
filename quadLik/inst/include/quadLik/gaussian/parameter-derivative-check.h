@@ -14,7 +14,9 @@ using quadLik::likelihood_outputs;
  * gradient and optional full column-major Hessian. Return either raw outputs
  * from integrate() or log outputs from log_likelihood() in integrate_at.
  * Prefer log outputs when the raw likelihood can underflow. Increase the
- * order until quadrature error is small enough.
+ * order until quadrature error is small enough. For a large constant log
+ * offset, try a larger initial step to reduce roundoff in second differences.
+ * Check that the perturbed parameters remain in the model's domain.
  *
  * By default, check only the integral. Pass random_effect_points after
  * mem to check eval_log() for log layouts or eval() otherwise, independently

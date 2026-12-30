@@ -127,6 +127,7 @@ inline void adaptive_problem::eval(double const *x, size_t n, double *out,
 
 inline void adaptive_problem::eval_log(double const *x, size_t n, double *out,
                                        simple_mem_stack<double> &mem) const {
+  if(!log_layout()) return integrand::eval_log(x, n, out, mem);
   detail::adaptive_batch(problem, mu, C, log_jacobian, x, n, out, mem);
 }
 
@@ -245,6 +246,7 @@ inline void rescale_problem::eval(double const *x, size_t n, double *out,
 
 inline void rescale_problem::eval_log(double const *x, size_t n, double *out,
     simple_mem_stack<double> &mem) const {
+  if(!log_layout()) return integrand::eval_log(x, n, out, mem);
   eval_with_points(x, n, out, mem, nullptr, 0);
 }
 
@@ -444,6 +446,7 @@ void rescale_shift_problem<comp_grad>::eval(double const *x, size_t n, double *o
 template<bool comp_grad>
 void rescale_shift_problem<comp_grad>::eval_log(double const *x, size_t n, double *out,
     simple_mem_stack<double> &mem) const {
+  if(!log_layout()) return integrand::eval_log(x, n, out, mem);
   eval_with_points(x, n, out, mem, nullptr, 0);
 }
 

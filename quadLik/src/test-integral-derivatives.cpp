@@ -81,6 +81,16 @@ context("Integrated likelihood derivatives") {
     check(term);
     gaussian::adaptive_problem adapted(term, mem);
     check(adapted);
+
+    // Gaussian wrappers preserve the raw-only callback contract.
+    arma::mat S(1,1,arma::fill::ones);
+    arma::vec m(1,arma::fill::zeros);
+    gaussian::rescale_problem scaled(S, term);
+    gaussian::rescale_shift_problem<> shifted(S, m, term);
+    double point = 0., out[3];
+    CATCH_REQUIRE_THROWS_AS(adapted.eval_log(&point, 1, out, mem), std::logic_error);
+    CATCH_REQUIRE_THROWS_AS(scaled.eval_log(&point, 1, out, mem), std::logic_error);
+    CATCH_REQUIRE_THROWS_AS(shifted.eval_log(&point, 1, out, mem), std::logic_error);
   }
 
   test_that("the two checks report different derivatives for each layout and rule") {
@@ -197,6 +207,12 @@ context("Integrated likelihood derivatives") {
           make, integrate_at, outputs, {.25}, mem, {{.75}}, 1e-7, 1e-6, .0625);
       };
       expect_true(check().passed());
+      // Saved masses can underflow while the marginal log likelihood stays finite.
+      std::vector<double> x(grid.n_points()), mass(grid.n_points(), 1.);
+      auto term = make({.25});
+      auto saved = log_likelihood(grid, term, mem, 1, save_contributions(0, x, mass));
+      expect_true(saved == integrate_at(term));
+      expect_true(std::all_of(mass.begin(), mass.end(), [](double v){ return v == 0.; }));
       corrupt = true;
       auto const failed = check().failures;
       for(auto where : {source::parameter_integrand, source::integral}) {

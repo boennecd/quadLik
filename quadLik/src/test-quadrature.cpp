@@ -2,6 +2,7 @@
 #include <quadLik/gaussian/hermite.h>
 #include <quadLik/gaussian/transform.h>
 #include <quadLik/quadrature.h>
+#include <quadLik/likelihood.h>
 #include <quadLik/quadrature-armadillo.h>
 #include <quadLik/gaussian/derivative-check.h>
 #include <testthat.h>
@@ -191,6 +192,10 @@ context("Downstream integration rules") {
     expect_true(arma::approx_equal(saved.points, arma::vec(x), "absdiff", 0.));
     expect_true(arma::approx_equal(saved.mass, arma::vec(mass), "absdiff", 0.));
     expect_true(saved.sums[0] == result[0]);
+    std::fill(mass.begin(), mass.end(), 0.);
+    auto log_value = quadLik::log_likelihood(rule, f, mem, 1, quadLik::save_contributions(0, x, mass));
+    expect_true(std::abs(log_value[0] - std::log(result[0])) < 1e-14);
+    expect_true(mass == std::vector<double>({0., 1./6, 1./6}));
   }
 
   test_that("dispatch finds the rule and protects the caller's workspace") {

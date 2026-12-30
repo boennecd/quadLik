@@ -89,9 +89,8 @@ inline std::vector<double> log_likelihood(Rule const &rule, integrand const &pro
   if(layout && values.size() > 1 && likelihood_detail::parameter_count(values.size(), *layout) != p)
     throw std::invalid_argument("Parameter count differs from the log likelihood layout");
   double shift = 0.;
-  simple_mem_stack<double>::scope rule_memory(workspace);
-  integrate_rule(likelihood_detail::rule_output(values.data(), &shift), rule,
-                 problem, workspace, std::forward<Options>(options)...);
+  likelihood_detail::rule_output out(values.data(), &shift);
+  likelihood_detail::dispatch(out, rule, problem, workspace, std::forward<Options>(options)...);
   log_likelihood(values.data(), values.size(), p);
   values[0] += shift;
   return values;
