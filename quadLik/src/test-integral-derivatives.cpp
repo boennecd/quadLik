@@ -166,6 +166,51 @@ context("Integrated likelihood derivatives") {
       make_problem, integrate_at, layout::value_gradient_hessian, theta, mem, {{-.4}, {.7}}));
   }
 
+  test_that("the checker detects wrong log scores and Hessians below the raw range") {
+    struct log_term final : integrand {
+      double theta;
+      bool corrupt;
+      log_term(double theta, likelihood_outputs layout, bool corrupt)
+        : integrand(layout), theta(theta), corrupt(corrupt) {}
+      size_t n_vars() const override { return 1; }
+      size_t n_out() const override { return log_layout() == layout::value_gradient ? 2 : 3; }
+      void eval_log(double const *x, size_t n, double *out, simple_mem_stack<double> &) const override {
+        for(size_t i = 0; i < n; ++i) {
+          double const r = x[i] - theta;
+          out[i] = -1000. - .5*r*r;
+          out[i+n] = r + (corrupt ? .5 : 0.);
+          if(n_out() == 3) out[i+2*n] = corrupt ? -2. : -1.;
+        }
+      }
+    };
+    simple_mem_stack<double> mem;
+    auto const grid = gaussian::make_genz_keister_grid(1, 10);
+    for(auto outputs : {layout::value_gradient, layout::value_gradient_hessian}) {
+      bool corrupt = false;
+      auto make = [&](std::vector<double> const &x) { return log_term(x[0], outputs, corrupt); };
+      auto integrate_at = [&](integrand const &problem) {
+        return log_likelihood(grid, problem, mem, 1);
+      };
+      auto check = [&]() {
+        // A larger initial step keeps second differences at -1000 above roundoff.
+        return gaussian::check_parameter_derivatives(
+          make, integrate_at, outputs, {.25}, mem, {{.75}}, 1e-7, 1e-6, .0625);
+      };
+      expect_true(check().passed());
+      corrupt = true;
+      auto const failed = check().failures;
+      for(auto where : {source::parameter_integrand, source::integral}) {
+        auto detected = [&](unsigned order) {
+          return std::any_of(failed.begin(), failed.end(), [&](auto const &f) {
+            return f.source == where && f.order == order && f.component == 0;
+          });
+        };
+        expect_true(detected(1));
+        if(outputs == layout::value_gradient_hessian) expect_true(detected(2));
+      }
+    }
+  }
+
   test_that("the checker rejects missing blocks and invalid parameters") {
     simple_mem_stack<double> mem;
     auto make_problem = [](std::vector<double> const &x){ return exponential_term(x, false, false); };

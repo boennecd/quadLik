@@ -11,11 +11,14 @@ using quadLik::likelihood_outputs;
 /**
  * Check derivatives with respect to the parameters in theta. Numerically
  * differentiate the first integrated output and compare with the reported
- * gradient and optional full column-major Hessian. Supply raw likelihood
- * outputs. Increase the order until quadrature error is small enough.
+ * gradient and optional full column-major Hessian. Return either raw outputs
+ * from integrate() or log outputs from log_likelihood() in integrate_at.
+ * Prefer log outputs when the raw likelihood can underflow. Increase the
+ * order until quadrature error is small enough.
  *
  * By default, check only the integral. Pass random_effect_points after
- * mem to also check eval() at each point. For covariance derivatives at fixed
+ * mem to check eval_log() for log layouts or eval() otherwise, independently
+ * of the scale used for the integral. For covariance derivatives at fixed
  * points, use a fixed reference covariance in rescale_problem. The ordinary
  * constructor suffices for the integral. Call check_adaptive_derivatives()
  * separately to check log derivatives with respect to the random effects.
@@ -50,6 +53,8 @@ derivative_check_result check_parameter_derivatives(
   auto storage = make_problem(theta);
   integrand const &problem = storage;
   auto check_size = [&](integrand const &p){
+    if(p.log_layout() != problem.log_layout() || (p.log_layout() && *p.log_layout() != layout))
+      throw std::invalid_argument("problem log layout differs from the likelihood layout");
     if(p.n_out() != size || p.n_vars() != problem.n_vars())
       throw std::invalid_argument("problem dimensions differ from the likelihood layout or random-effect dimension");
   };
@@ -95,7 +100,11 @@ derivative_check_result check_parameter_derivatives(
     check_outputs([&](integrand const &p){
       simple_mem_stack<double>::scope scratch(mem);
       std::vector<double> out(size, std::numeric_limits<double>::quiet_NaN());
-      p.eval(random_effect_points[j].data(), 1, out.data(), mem);
+      auto const *point = random_effect_points[j].data();
+      if(p.log_layout())
+        p.eval_log(point, 1, out.data(), mem);
+      else
+        p.eval(point, 1, out.data(), mem);
       return out;
     }, derivative_check_reference::parameter_integrand, j);
   }
