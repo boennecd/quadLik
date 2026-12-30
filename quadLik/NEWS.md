@@ -6,6 +6,9 @@ This is the first release of quadLik.
   You can return a model from a factory and integrate it later.
   Pass factors directly to `likelihood_product(layout, first, second)`.
   Use `std::cref` to borrow a live model explicitly.
+* You can also use `std::cref` to borrow individual Armadillo inputs
+  in the survival, mixed logit and Weibull terms. Moving a term into
+  a Gaussian wrapper preserves these references.
 
 * In C++, use `quadLik::n_points()` to size your buffers. Pass
   `quadLik::save_contributions()` to `quadLik::integrate()` to save the

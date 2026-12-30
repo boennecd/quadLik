@@ -470,7 +470,7 @@ checks
 timing[["elapsed"]]
 ```
 
-    ## [1] 1.522
+    ## [1] 1.686
 
 Each row shows the results for one coefficient vector. The last number
 gives the elapsed time in seconds for all six checks. If a check fails,
@@ -659,7 +659,7 @@ derivatives in column order of the offset matrix.
 std::vector<double> logit_example(const arma::mat &eta, const arma::mat &Sigma,
                                   const arma::uvec &category, int k, bool nested) {
   quadLik::simple_mem_stack<double> mem;
-  quadLik::mixed_mult_logit_term<true> term(eta, category);
+  quadLik::mixed_mult_logit_term<true> term(std::cref(eta), std::cref(category));
   quadLik::gaussian::rescale_problem model(Sigma, std::move(term));
   quadLik::gaussian::adaptive_model adapted(std::move(model), mem);
   using namespace quadLik::gaussian;
@@ -712,11 +712,11 @@ data.frame(rule = c("Tensor", "Genz–Keister"), order_or_level = c(order, level
 ```
 
     ##           rule order_or_level points max_gradient_error median_us
-    ## 1       Tensor              6   7776       9.992947e-08  2228.480
-    ## 2 Genz–Keister              7   2033       4.850810e-08   618.399
+    ## 1       Tensor              6   7776       9.992947e-08  2266.186
+    ## 2 Genz–Keister              7   2033       4.850810e-08   827.940
 
 Both rules meet the gradient target. Genz–Keister visits 2,033 points
-per call and tensor visits 7,776. At this accuracy, Genz–Keister was 3.6
+per call and tensor visits 7,776. At this accuracy, Genz–Keister was 2.7
 times as fast in this run. The [five-model
 benchmark](https://github.com/boennecd/quadLik/blob/main/quadLik/benchmark/README.md) also compares other orders and
 includes grid construction.
@@ -1039,6 +1039,43 @@ of `rescale_shift_problem`.
 To borrow a model, pass `std::cref(model)`. Use this form when your
 function receives only a `const quadLik::integrand &`. Keep the model
 alive at a stable address with the same dimensions. Never return a
-wrapper that borrows a local model. The built-in likelihood terms copy
-their Armadillo inputs. If a custom factor stores a pointer, reference
-or Armadillo view, you must keep the original data alive.
+wrapper that borrows a local model.
+
+### Borrow data for one evaluation
+
+Suppose an optimizer fills the offsets and design matrix for each
+cluster. You can use those buffers directly while you evaluate the
+cluster. The built-in terms copy each array they retain unless you pass
+`std::cref(array)`. You can choose separately for each array.
+
+| Term                     | Arrays you can borrow                                |
+|--------------------------|------------------------------------------------------|
+| `expected_survival_term` | Offsets, weights and design matrix                   |
+| `mixed_mult_logit_term`  | Offsets and categories                               |
+| `mixed_weibull_term`     | Event indicators and design matrix or loading vector |
+
+The Weibull constructor uses times and offsets to compute and store
+`log(time) - eta`. It also computes the event count and a log factor.
+
+For example, let `eta` and `weights` be Armadillo vectors and `M` be an
+Armadillo matrix. Move the survival term into the Gaussian wrappers. The
+wrappers own their models. The term still refers to the three arrays.
+
+``` cpp
+using namespace quadLik::gaussian;
+quadLik::expected_survival_term<true> term(
+  std::cref(eta), std::cref(weights), std::cref(M));
+rescale_problem scaled(S, std::move(term), quadLik::likelihood_outputs::value_gradient);
+adaptive_model adapted(std::move(scaled), workspace);
+auto result = quadLik::integrate(hermite{order}, adapted, workspace);
+```
+
+Keep the Armadillo objects and their backing buffers alive and unchanged
+until integration finishes. This includes any workspace memory that
+holds the data. Copying or moving the model preserves the references.
+The same lifetime restrictions apply to views in custom factors.
+
+For each new parameter vector, rebuild the model. The covariance
+determines the scaling. The current likelihood and covariance determine
+the adaptive mode and curvature. You can reuse the workspace and the
+base quadrature rule.

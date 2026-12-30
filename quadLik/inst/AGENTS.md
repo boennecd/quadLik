@@ -231,9 +231,19 @@ types, move a vector of `std::unique_ptr<quadLik::integrand>` into the product.
 Use `std::cref(model)` to borrow a live object, including a
 `const quadLik::integrand &` parameter. Keep its address and dimensions
 fixed. Never return a wrapper that borrows a local object.
-The built-in likelihood terms copy their Armadillo inputs. If your factor
-stores references, raw pointers or Armadillo views, keep the source data
-alive for every use. Moving the factor cannot extend that lifetime.
+
+The built-in terms copy the arrays they retain by default. To borrow an
+array for one evaluation, pass `std::cref(array)`. You can borrow the
+offsets, weights and design in `expected_survival_term`, the offsets and
+categories in `mixed_mult_logit_term`, and the event indicators and design
+in `mixed_weibull_term`. The Weibull term computes log ratios from the
+times and offsets during construction.
+
+Move the term into its Gaussian wrappers. Keep each borrowed Armadillo
+object and its backing buffer alive and unchanged through integration.
+Rebuild the model for each new parameter vector. If the arrays use
+workspace memory, finish integration before you release that memory.
+The same lifetime restrictions apply to views in custom factors.
 
 Create one `quadLik::simple_mem_stack<double> workspace;` per worker
 outside the cluster loop. Reuse it across clusters. Each call changes
