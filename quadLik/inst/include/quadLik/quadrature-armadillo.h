@@ -47,6 +47,36 @@ inline void check_point(integrand const &problem, arma::vec const &point) {
 }
 } // namespace detail
 
+struct integral_with_contributions {
+  arma::vec sums;   ///< All outputs after post_process().
+  arma::mat points; ///< One row per point in model coordinates.
+  arma::vec mass;   ///< Signed contributions to the selected raw output.
+};
+
+/// Allocate and return the buffers for save_contributions(). Select a
+/// zero-based output column, then pass any options required by the rule.
+template<class Rule, class... Options>
+inline integral_with_contributions integrate_with_contributions(
+    Rule const &rule, integrand const &problem, simple_mem_stack<double> &mem,
+    size_t column = 0, Options&&... options) {
+  size_t const outputs = problem.n_out(), d = problem.n_vars();
+  if(column >= outputs)
+    throw std::invalid_argument("Invalid contribution column");
+  if(outputs > std::numeric_limits<int>::max())
+    throw std::invalid_argument("The output count exceeds BLAS limits");
+  size_t const n = quadLik::n_points(rule, d);
+  detail::check_arma_shape(n, d);
+  detail::check_arma_shape(outputs, 1);
+  integral_with_contributions result{
+    arma::vec(outputs, arma::fill::none), arma::mat(n, d, arma::fill::none),
+    arma::vec(n, arma::fill::none)};
+  save_contributions save(column, result.points.memptr(), result.points.n_elem,
+                          result.mass.memptr(), result.mass.n_elem);
+  quadLik::integrate(result.sums.memptr(), rule, problem, mem, save,
+                     std::forward<Options>(options)...);
+  return result;
+}
+
 /// Evaluate one point per row. The result has one column per output.
 /// The checked functions pass input buffers directly and allocate results.
 inline arma::mat eval(integrand const &problem, arma::mat const &points,

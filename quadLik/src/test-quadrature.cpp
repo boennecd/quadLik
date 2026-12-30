@@ -2,6 +2,7 @@
 #include <quadLik/gaussian/hermite.h>
 #include <quadLik/gaussian/transform.h>
 #include <quadLik/quadrature.h>
+#include <quadLik/quadrature-armadillo.h>
 #include <quadLik/gaussian/derivative-check.h>
 #include <testthat.h>
 #include <quadLik/integrand-mixed-mult-logit-term.h>
@@ -186,6 +187,10 @@ context("Downstream integration rules") {
     expect_true(x == std::vector<double>({0., .5, 1.}));
     expect_true(mass == std::vector<double>({0., 1./6, 1./6}));
     expect_true(std::abs(result[0] - 4./3) < 1e-14);
+    auto const saved = quadLik::integrate_with_contributions(rule, f, mem);
+    expect_true(arma::approx_equal(saved.points, arma::vec(x), "absdiff", 0.));
+    expect_true(arma::approx_equal(saved.mass, arma::vec(mass), "absdiff", 0.));
+    expect_true(saved.sums[0] == result[0]);
   }
 
   test_that("dispatch finds the rule and protects the caller's workspace") {

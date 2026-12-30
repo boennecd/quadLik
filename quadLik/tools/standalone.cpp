@@ -53,6 +53,12 @@ int main() {
     auto const n = n_points(rule, model.n_vars());
     std::vector<double> points(n * model.n_vars()), mass(n);
     auto result = integrate(rule, adaptive, mem, save_contributions(0, points, mass));
+    auto saved = integrate_with_contributions(rule, adaptive, mem);
+    if(saved.points.n_rows != n || saved.points.n_cols != model.n_vars() ||
+       saved.mass.n_elem != n || saved.sums.n_elem != result.size() ||
+       !std::equal(points.begin(), points.end(), saved.points.begin()) ||
+       !std::equal(mass.begin(), mass.end(), saved.mass.begin()) ||
+       !std::equal(result.begin(), result.end(), saved.sums.begin())) return false;
     double sum = 0;
     for(size_t i = 0; i < n; ++i) sum += mass[i];
     return std::abs(sum - result[0]) < 1e-12;
