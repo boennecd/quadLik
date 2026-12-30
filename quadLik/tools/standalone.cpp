@@ -48,6 +48,23 @@ int main() {
   gaussian::rescale_problem model(covariance, term);
   gaussian::adaptive_problem adaptive(model, mem);
   auto const grid = gaussian::make_genz_keister_grid(2, 16);
+  // Keep the transformed coordinates and the contribution to the likelihood.
+  auto check_points = [&](auto const &rule) {
+    auto const n = n_points(rule, model.n_vars());
+    std::vector<double> points(n * model.n_vars()), mass(n);
+    auto result = integrate(rule, adaptive, mem, save_contributions(0, points, mass));
+    auto saved = integrate_with_contributions(rule, adaptive, mem);
+    if(saved.points.n_rows != n || saved.points.n_cols != model.n_vars() ||
+       saved.mass.n_elem != n || saved.sums.n_elem != result.size() ||
+       !std::equal(points.begin(), points.end(), saved.points.begin()) ||
+       !std::equal(mass.begin(), mass.end(), saved.mass.begin()) ||
+       !std::equal(result.begin(), result.end(), saved.sums.begin())) return false;
+    double sum = 0;
+    for(size_t i = 0; i < n; ++i) sum += mass[i];
+    return std::abs(sum - result[0]) < 1e-12;
+  };
+  if(!check_points(grid) || !check_points(gaussian::hermite{8})) return 1;
+
   // The second column is -0.5 times the first. For v ~ N(0, 0.085),
   // integrate S(0.8 | log scale = -0.2 + v) * f(1.1 | log scale = 0.1 - v/2).
   for(integrand const *problem : {static_cast<integrand const *>(&model),

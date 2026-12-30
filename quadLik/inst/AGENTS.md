@@ -5,12 +5,23 @@ predictions, survival probabilities and likelihoods. For a Gaussian expectation,
 the rule supplies the standard normal density. For other measures, see the
 custom `integrate_rule` interface in `quadLik/quadrature.h`.
 
-## Extend the integrand first
+## Decide what to keep
 
-Can you compute the answer from a few weighted sums over the same nodes?
-For fixed or adaptive quadrature, increase `n_out()` and return one column
-per sum from `eval()`. Reuse calculations within each batch. Call
-`integrate()` once and let quadLik apply the weights. Signed outputs are valid.
+Try these approaches in order.
+
+1. **Compute all requested quantities in one pass.** Increase `n_out()`
+   and return one column per sum from `eval()`. Reuse calculations within
+   each batch. Call `integrate()` once and let quadLik apply the weights.
+   This is usually fastest and uses less memory because you can discard
+   each batch after accumulating the sums. Signed outputs are valid.
+2. **For EM and related algorithms, look for sufficient statistics.**
+   If later trials need only a few moments or other weighted sums, compute
+   them together in the E-step. Keep those summaries for the M-step.
+3. **Save points and contributions only when later trials need them.**
+   For example, if the optimizer chooses a new `alpha` for `exp(alpha*b)`,
+   a fixed set of polynomial moments generally cannot give the expectation
+   exactly. [Save the points and masses](#save-points-and-contributions-for-later-use)
+   once in the E-step and reuse them for each trial.
 
 For a scalar random effect b, compute the conditional likelihood L once per
 node and return `L, L*b, L*b*b`. Keep adaptation based on L. If the integrals
@@ -19,13 +30,9 @@ the posterior mean is `B/A` and the posterior variance is `C/A - (B/A)^2`.
 Use the raw sums for these ratios. Pass only the likelihood and its
 derivatives to `log_likelihood()`.
 
-In an EM algorithm, look for sufficient statistics first. These two moments
-suffice for any quadratic in b. If a trial function h needs more, keep the
-E-step likelihood, Gaussian distribution and adaptive transformation fixed.
-Integrate `L*h` for each trial and divide by A. Compare that cost with
-retaining node contributions across all subjects. **Batching limits temporary
-storage only.** At tensor order 15 in five dimensions, one double per node
-for 1,000 subjects takes `8 * 15^5 * 1000` bytes (5.66 GiB).
+These three sums suffice for any quadratic in b. For example, the M-step
+can evaluate the posterior expectation of `(y - alpha*b)^2` as
+`y*y - 2*y*alpha*B/A + alpha*alpha*C/A` for every trial `alpha`.
 
 ## Turn a mixed model into a likelihood
 
@@ -105,6 +112,53 @@ For fixed quadrature, implement `n_vars()`, `n_out()` and `eval()`.
 Compare rules at the same accuracy. Refine the order or level until each
 requested output stabilizes. For a sign-changing integrand, use a fixed rule
 unless a smooth positive component can guide adaptation.
+
+## Save points and contributions for later use
+
+Use `quadLik::integrate_with_contributions()` to allocate and return
+Armadillo objects. The fourth argument selects a zero-based output column
+and defaults to zero. Pass any rule options after the column.
+
+```cpp
+auto saved = quadLik::integrate_with_contributions(rule, problem, workspace, 0);
+```
+
+Read all processed integrals from `saved.sums` (an `arma::vec`).
+`saved.points` is an `arma::mat` with one row per point. The matching
+contributions are in `saved.mass` (an `arma::vec`).
+
+To supply or reuse your own buffers, use the equivalent pointer interface.
+
+```cpp
+auto const d = problem.n_vars();
+auto const n = quadLik::n_points(rule, d);
+std::vector<double> points(n*d), mass(n);
+auto sums = quadLik::integrate(rule, problem, workspace,
+                               quadLik::save_contributions(0, points, mass));
+```
+
+For raw buffers, use `save_contributions(0, x, x_size, w, w_size)` with sizes in
+doubles. Supply separate buffers for the points, contributions and sums.
+You can reuse them after you finish with the results.
+
+- Read coordinate j of point i from `saved.points(i, j)` or
+  `points[i + j*n]`. These are the coordinates the model received after
+  any adaptation, scaling and shift.
+- `mass[i]` includes the rule weight and all corrections to the selected
+  output. Its sum over i gives the raw integral before `post_process()`.
+  The call returns the usual processed sums. To get the original rule
+  weights, integrate a constant one without transformations.
+- For a likelihood in column zero, divide the masses by their positive,
+  finite sum to get posterior weights. Keep the signs of sparse weights.
+  Hold both the points and posterior weights fixed throughout the M-step.
+
+The buffers use `n*(d+1)` doubles per subject. At tensor order 15 in five
+dimensions, retaining points and masses for 1,000 subjects takes about
+34 GiB. **Batching limits temporary storage only.** If the buffers are too
+large, integrate `L*h` for each trial function h and divide by A. Keep the
+E-step likelihood, Gaussian distribution and adaptive transformation fixed.
+For repeated sparse integrations, pass a prepared grid or dereference a
+cached grid handle.
 
 ## Plan each cluster before you integrate
 
