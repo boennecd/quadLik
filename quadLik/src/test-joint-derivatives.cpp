@@ -366,10 +366,16 @@ context("Joint likelihood derivatives") {
     arma::mat M(1,1,arma::fill::zeros), S(1,1,arma::fill::value(.5));
     expected_survival_term<false> constant(eta, weights, M);
     rescale_shift_problem<true> model(S, m, constant);
-    auto value = integrate(hermite{3}, integrands::likelihood_product({&model}), mem);
+    integrands::likelihood_product product({&model});
+    auto value = integrate(hermite{3}, product, mem);
     expect_true(std::abs(value[0]-1.) < 1e-14);
     expect_true(std::abs(value[1]) < 1e-14);
     expect_true(std::abs(value[2]) < 1e-14);
+
+    // At identity the inner moment still needs conversion to a covariance score.
+    rescale_problem outer(arma::eye<arma::mat>(1,1), product, gradient);
+    auto log = log_likelihood(hermite{3}, outer, mem, 3);
+    for(double entry : log) expect_true(std::abs(entry) < 1e-14);
   }
 
   test_that("opposite factor scales preserve all three log scores") {

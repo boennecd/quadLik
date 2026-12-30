@@ -399,10 +399,9 @@ inline void rescale_problem::log_integrand_hess
 }
 
 inline void rescale_problem::post_process(double *res, simple_mem_stack<double> &mem) const {
-  if(d) {
-    if(score_map.is_empty()) detail::covariance_gradient(res + 1+p, res[0], Sigma_chol);
-    return;
-  }
+  // Only the Hessian layout moves the inner columns out of their original positions.
+  if(second) return;
+  if(d && score_map.is_empty()) detail::covariance_gradient(res + 1+p, res[0], Sigma_chol);
   simple_mem_stack<double>::scope callback_memory(mem);
   inner_problem.post_process(res, mem);
 }
