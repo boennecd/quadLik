@@ -101,6 +101,9 @@ For fixed quadrature, implement `n_vars()`, `n_out()` and `eval()`.
 - For likelihoods, start with **adaptive GHQ**.
   Centering and scaling the nodes around the mode often reduces the order
   needed for a given accuracy. Include the cost of adaptation in timings.
+  Start with the default mode tolerance. If the mode search does not
+  converge or the curvature factorization fails, `adaptive_model` uses
+  the unadapted rule. Check the fit again at a higher order.
 - If four or more dimensions remain after reduction, benchmark adaptive
   Genz-Keister against adaptive tensor GHQ early. Compare representative
   clusters and parameter values at the same accuracy for each output.
