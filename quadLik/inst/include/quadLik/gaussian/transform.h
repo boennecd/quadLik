@@ -45,6 +45,8 @@ public:
   /// x and u are column-major n by n_vars() matrices with one node per row.
   /// Write log|det L| + (x'x - u'u)/2 per node to log_weights[n].
   /// Supply three disjoint buffers. No quadrature weights are included.
+  /// If you call apply() inside eval(), also override eval_with_points()
+  /// to save u with the supplied stride. The default saves x before eval().
   void apply(double const *x, size_t n, double *u, double *log_weights) const;
 };
 

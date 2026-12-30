@@ -8,6 +8,7 @@
 #include <testthat.h>
 #include <quadLik/integrand-mixed-mult-logit-term.h>
 #include <thread>
+#include <utility>
 
 using namespace quadLik;
 
@@ -275,6 +276,19 @@ context("Reusable Gaussian transforms") {
       double const log_ratio = std::log(6.) + .5*(x[i]*x[i] + x[i+3]*x[i+3] - a*a - b*b);
       expect_true(std::abs(correction[i] - log_ratio) < 1e-14);
     }
+  }
+
+  test_that("an empty transform cannot process a batch after a move") {
+    constexpr size_t d = 17;
+    adaptive_transform source(arma::zeros<arma::vec>(d), arma::eye<arma::mat>(d,d));
+    adaptive_transform target(std::move(source));
+    double x[d]{}, u[d], correction;
+    target.apply(x, 1, u, &correction);
+    expect_true(target.n_vars() == d);
+    expect_true(correction == 0.);
+    // A move may leave the original storage intact on some Armadillo versions.
+    if(!source.n_vars())
+      CATCH_REQUIRE_THROWS_AS(source.apply(x, 1, u, &correction), std::invalid_argument);
   }
 
   test_that("the log determinant stays finite when the determinant underflows") {

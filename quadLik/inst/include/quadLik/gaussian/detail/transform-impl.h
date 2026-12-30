@@ -122,7 +122,7 @@ inline adaptive_transform::adaptive_transform(
 inline void adaptive_transform::apply(double const *x, size_t n, double *u,
                                       double *log_weights) const {
   if(!n) return;
-  if(!x || !u || !log_weights || n > std::numeric_limits<int>::max() ||
+  if(!x || !u || !log_weights || !n_vars() || n > std::numeric_limits<int>::max() ||
      n > std::vector<double>().max_size() / n_vars())
     throw std::invalid_argument("Invalid Gaussian transform batch");
 
