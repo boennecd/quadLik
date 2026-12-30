@@ -39,9 +39,21 @@ void mixed_mult_logit_term<comp_grad>::observation(
     }
   }
   auto const y = which_category[k];
+  // Only retry if centering can lose more than sqrt(epsilon) in a logit
+  // difference and the uncentered maximum is closer to zero.
+  double const limit = std::max(center / 2., 1. / std::sqrt(std::numeric_limits<double>::epsilon()));
   for(size_t j = 0; j < n; ++j) {
-    sum[j] = std::exp(-center - maximum[j]);
-    value[j] += (y ? prob[j+(y-1)*n] : -center) - maximum[j];
+    double reference = -center;
+    if(maximum[j] < -limit) {
+      // The random effects cancel the large offset. Add them first.
+      reference = maximum[j] = 0.;
+      for(size_t i = 0; i < n_vars(); ++i) {
+        prob[j+i*n] = offsets[i] + points[j+i*n];
+        maximum[j] = std::max(maximum[j], prob[j+i*n]);
+      }
+    }
+    sum[j] = std::exp(reference - maximum[j]);
+    value[j] += (y ? prob[j+(y-1)*n] : reference) - maximum[j];
   }
   for(size_t i = 0; i < n_vars(); ++i) {
     auto lp = prob + i*n;

@@ -565,6 +565,24 @@ context("Joint likelihood derivatives") {
     expect_true(check_adaptive_derivatives(term, {{0.,0.},{.1,-.2}}, mem).passed());
   }
 
+  test_that("a cancelled logit offset preserves the other categories") {
+    arma::mat eta(2, 1);
+    eta(0,0) = 1e20;
+    eta(1,0) = 1.;
+    arma::uvec y{2};
+    mixed_mult_logit_term<true> term(eta, y);
+    simple_mem_stack<double> mem;
+    // The three logits, including the reference, are 0, 0 and 1.
+    double const point[]{-1e20, 0.};
+    double const p = std::exp(1.) / (2. + std::exp(1.));
+    double out[3];
+    term.eval(point, 1, out, mem);
+    expect_true(std::abs(out[0] - p) < 1e-14);
+    expect_true(std::abs(out[1] + p*(1.-p)/2.) < 1e-14);
+    expect_true(std::abs(out[2] - p*(1.-p)) < 1e-14);
+    expect_true(std::abs(term.log_integrand(point, mem) - std::log(p)) < 1e-14);
+  }
+
   test_that("gradient and Hessian layouts use the same unique covariance entries") {
     exponential term({.2, -.15}, false);
     arma::mat const S{{.7, -.1}, {-.1, .6}};
