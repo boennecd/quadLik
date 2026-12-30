@@ -58,6 +58,10 @@ class adaptive_problem final : public integrand {
   size_t const v_n_out{problem.n_out()};
   adaptive_transform mapping;
 
+  template<bool Save>
+  void eval_impl(double const *, size_t, double *, simple_mem_stack<double> &,
+                 double *, size_t) const;
+
 public:
   /// class used to find the mode
   class mode_problem final : public PSQN::problem {
@@ -85,14 +89,20 @@ public:
   adaptive_problem(integrand const &problem, adaptive_transform const &transform);
 
   adaptive_transform const &transform() const { return mapping; }
-  size_t n_vars() const { return mapping.n_vars(); }
-  size_t n_out() const { return v_n_out; }
+  size_t n_vars() const override { return mapping.n_vars(); }
+  size_t n_out() const override { return v_n_out; }
 
-  void eval
-  (double const *points, size_t const n_points, double * __restrict__ outs,
-   simple_mem_stack<double> &mem) const;
+  void eval(double const *x, size_t n, double *out,
+            simple_mem_stack<double> &mem) const override {
+    eval_impl<false>(x, n, out, mem, nullptr, 0);
+  }
+  void eval_with_points(double const *x, size_t n, double *out,
+                        simple_mem_stack<double> &mem,
+                        double *saved, size_t stride) const override {
+    eval_impl<true>(x, n, out, mem, saved, stride);
+  }
 
-  void post_process(double *res, simple_mem_stack<double> &mem) const;
+  void post_process(double *res, simple_mem_stack<double> &mem) const override;
 };
 
 /**
@@ -125,6 +135,10 @@ class rescale_problem final : public integrand {
   template<bool Hessian>
   void eval_derivatives(double const *, size_t, double *, simple_mem_stack<double> &) const;
 
+  template<bool Save>
+  void eval_impl(double const *, size_t, double *, simple_mem_stack<double> &,
+                 double *, size_t) const;
+
 public:
   rescale_problem(arma::mat const &Sigma, integrand const &inner);
   rescale_problem(arma::mat const &Sigma, integrand const &inner, likelihood_outputs layout);
@@ -139,7 +153,15 @@ public:
     if(!d) throw std::logic_error("Specify a likelihood layout to count parameters");
     return d;
   }
-  void eval(double const *, size_t, double *, simple_mem_stack<double> &) const override;
+  void eval(double const *x, size_t n, double *out,
+            simple_mem_stack<double> &mem) const override {
+    eval_impl<false>(x, n, out, mem, nullptr, 0);
+  }
+  void eval_with_points(double const *x, size_t n, double *out,
+                        simple_mem_stack<double> &mem,
+                        double *saved, size_t stride) const override {
+    eval_impl<true>(x, n, out, mem, saved, stride);
+  }
   double log_integrand(double const *, simple_mem_stack<double> &) const override;
   double log_integrand_grad(double const *, double *, simple_mem_stack<double> &) const override;
   void log_integrand_hess(double const *, double *, simple_mem_stack<double> &) const override;
@@ -171,30 +193,40 @@ class rescale_shift_problem final : public integrand  {
   double * rescale_center
     (double const *point, simple_mem_stack<double> &mem) const;
 
+  template<bool Save>
+  void eval_impl(double const *, size_t, double *, simple_mem_stack<double> &,
+                 double *, size_t) const;
+
 public:
   rescale_shift_problem
     (arma::mat const &Sigma, arma::vec const &m,
      integrand const &inner_problem);
 
-  size_t n_vars() const { return v_n_vars; }
-  size_t n_out() const { return v_n_out; }
+  size_t n_vars() const override { return v_n_vars; }
+  size_t n_out() const override { return v_n_out; }
 
-  void eval
-    (double const *points, size_t const n_points, double * __restrict__ outs,
-     simple_mem_stack<double> &mem) const;
+  void eval(double const *x, size_t n, double *out,
+            simple_mem_stack<double> &mem) const override {
+    eval_impl<false>(x, n, out, mem, nullptr, 0);
+  }
+  void eval_with_points(double const *x, size_t n, double *out,
+                        simple_mem_stack<double> &mem,
+                        double *saved, size_t stride) const override {
+    eval_impl<true>(x, n, out, mem, saved, stride);
+  }
 
   double log_integrand
-    (double const *point, simple_mem_stack<double> &mem) const;
+    (double const *point, simple_mem_stack<double> &mem) const override;
 
   double log_integrand_grad
     (double const *point, double * __restrict__ grad,
-     simple_mem_stack<double> &mem) const;
+     simple_mem_stack<double> &mem) const override;
 
   void log_integrand_hess
     (double const *point, double *hess,
-     simple_mem_stack<double> &mem) const;
+     simple_mem_stack<double> &mem) const override;
 
-  void post_process(double *res, simple_mem_stack<double> &mem) const;
+  void post_process(double *res, simple_mem_stack<double> &mem) const override;
 };
 
 } // namespace quadLik::gaussian

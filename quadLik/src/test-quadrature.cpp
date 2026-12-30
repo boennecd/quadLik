@@ -3,6 +3,7 @@
 #include <quadLik/gaussian/genz-keister.h>
 #include <quadLik/gaussian/transform.h>
 #include <quadLik/quadrature.h>
+#include <quadLik/quadrature-armadillo.h>
 #include <quadLik/gaussian/derivative-check.h>
 #include <testthat.h>
 #include <quadLik/integrand-mixed-mult-logit-term.h>
@@ -150,9 +151,50 @@ inline void integrate_rule(double *out, point_rule rule, quadLik::integrand cons
   f.eval(&rule.point, 1, out, mem);
   f.post_process(out, mem);
 }
+
+// Simpson's rule on [0,1] demonstrates the optional interface for custom rules.
+struct simpson {};
+inline size_t rule_point_count(simpson, size_t) { return 3; }
+inline void integrate_rule(double *out, simpson, quadLik::integrand const &f,
+                           quadLik::simple_mem_stack<double> &mem,
+                           quadLik::contribution_writer &writer) {
+  if(f.n_vars() != 1 || f.n_out() != 1)
+    throw std::invalid_argument("Expected a scalar function of one variable");
+  double const x[]{0., .5, 1.}, w[]{1./6, 4./6, 1./6};
+  double values[3];
+  writer.eval(x, 3, values, mem, w);
+  *out = std::inner_product(values, values + 3, w, 0.);
+  f.post_process(out, mem);
+}
 }
 
 context("Downstream integration rules") {
+  test_that("a custom rule saves raw contributions before post-processing") {
+    struct square final : quadLik::integrand {
+      size_t n_vars() const override { return 1; }
+      size_t n_out() const override { return 1; }
+      void eval(double const *x, size_t n, double *out,
+                quadLik::simple_mem_stack<double> &) const override {
+        for(size_t i = 0; i < n; ++i) out[i] = x[i]*x[i];
+      }
+      void post_process(double *out, quadLik::simple_mem_stack<double> &) const override {
+        *out += 1.;
+      }
+    } f;
+    downstream::simpson rule;
+    auto n = quadLik::n_points(rule, f.n_vars());
+    std::vector<double> x(n), mass(n);
+    quadLik::simple_mem_stack<double> mem;
+    auto const result = quadLik::integrate(rule, f, mem, quadLik::save_contributions(0, x, mass));
+    expect_true(x == std::vector<double>({0., .5, 1.}));
+    expect_true(mass == std::vector<double>({0., 1./6, 1./6}));
+    expect_true(std::abs(result[0] - 4./3) < 1e-14);
+    auto const saved = quadLik::integrate_with_contributions(rule, f, mem);
+    expect_true(arma::approx_equal(saved.points, arma::vec(x), "absdiff", 0.));
+    expect_true(arma::approx_equal(saved.mass, arma::vec(mass), "absdiff", 0.));
+    expect_true(saved.sums[0] == result[0]);
+  }
+
   test_that("dispatch finds the rule and protects the caller's workspace") {
     struct identity final : quadLik::integrand {
       size_t n_vars() const override { return 1; }
@@ -362,6 +404,10 @@ context("Reusable Gaussian transforms") {
       });
       integrate(result, gh, both, mem, 5);
       worker.join();
+      auto const saved = integrate_with_contributions(gh, both, mem, 1, 5);
+      expect_true(std::abs(arma::accu(saved.mass) - result[1]) < 1e-13);
+      for(size_t i = 0; i < d; ++i)
+        expect_true(std::abs(arma::mean(saved.points.col(i)) - fitted.mode()[i]) < 1e-13);
       for(auto out : {other, result}) {
         expect_true(std::abs(out[0] - expected) < 1e-13);
         expect_true(std::abs(out[1] + expected*a/(1+d)) < 1e-13);

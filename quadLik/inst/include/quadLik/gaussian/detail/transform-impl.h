@@ -162,14 +162,19 @@ inline adaptive_problem::adaptive_problem(integrand const &problem, adaptive_tra
     throw std::invalid_argument("Gaussian transform dimension differs from the problem");
 }
 
-inline void adaptive_problem::eval(double const *points, size_t n, double * __restrict__ outs,
-                                   simple_mem_stack<double> &mem) const {
+template<bool Save>
+inline void adaptive_problem::eval_impl(
+    double const *points, size_t n, double * __restrict__ outs,
+    simple_mem_stack<double> &mem, double *saved, size_t stride) const {
   simple_mem_stack<double>::scope scratch(mem);
   double *u = mem.get(n*(n_vars()+1)), *weights = u + n*n_vars();
   mapping.apply(points, n, u, weights);
   {
     simple_mem_stack<double>::scope callback_memory(mem);
-    problem.eval(u, n, outs, mem);
+    if constexpr(Save)
+      problem.eval_with_points(u, n, outs, mem, saved, stride);
+    else
+      problem.eval(u, n, outs, mem);
   }
   for(size_t i = 0; i < n; ++i)
     weights[i] = std::exp(weights[i]);
@@ -276,9 +281,10 @@ inline void rescale_problem::prepare_scores(arma::mat const &S, arma::mat const 
   }
 }
 
-inline void rescale_problem::eval
+template<bool Save>
+inline void rescale_problem::eval_impl
   (double const *points, size_t const n_points, double * __restrict__ outs,
-   simple_mem_stack<double> &mem) const {
+   simple_mem_stack<double> &mem, double *saved, size_t stride) const {
   simple_mem_stack<double>::scope scratch(mem);
   double * const __restrict__ us{mem.get(n_points * n_vars())};
 
@@ -296,7 +302,10 @@ inline void rescale_problem::eval
 
   {
     simple_mem_stack<double>::scope callback_memory(mem);
-    inner_problem.eval(us, n_points, outs, mem);
+    if constexpr(Save)
+      inner_problem.eval_with_points(us, n_points, outs, mem, saved, stride);
+    else
+      inner_problem.eval(us, n_points, outs, mem);
   }
   if(!d) return;
   if(second) eval_derivatives<true>(points, n_points, outs, mem);
@@ -455,9 +464,10 @@ rescale_shift_problem<comp_grad>::rescale_shift_problem
   }
 
 template<bool comp_grad>
-void rescale_shift_problem<comp_grad>::eval
+template<bool Save>
+inline void rescale_shift_problem<comp_grad>::eval_impl
   (double const *points, size_t const n_points, double * __restrict__ outs,
-   simple_mem_stack<double> &mem) const {
+   simple_mem_stack<double> &mem, double *saved, size_t stride) const {
   simple_mem_stack<double>::scope scratch(mem);
   double * const __restrict__ us{mem.get(n_points * n_vars())};
 
@@ -478,7 +488,10 @@ void rescale_shift_problem<comp_grad>::eval
       us[i + j * n_points] += m[j];
 
   simple_mem_stack<double>::scope callback_memory(mem);
-  inner_problem.eval(us, n_points, outs, mem);
+  if constexpr(Save)
+    inner_problem.eval_with_points(us, n_points, outs, mem, saved, stride);
+  else
+    inner_problem.eval(us, n_points, outs, mem);
 
   if constexpr(comp_grad){
     // compute the weighted points

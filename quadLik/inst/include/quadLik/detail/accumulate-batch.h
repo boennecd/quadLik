@@ -4,15 +4,21 @@
 
 #include "../quadrature.h"
 #include <armadillo>
+#include <type_traits>
 
 namespace quadLik::detail {
 
+template<class Writer = std::nullptr_t>
 inline void accumulate_batch(double *res, size_t n_res, double *outs,
                              size_t n_points, double const *points, double const *weights,
-                             integrand const &problem, simple_mem_stack<double> &mem) {
+                             integrand const &problem, simple_mem_stack<double> &mem,
+                             Writer writer = nullptr) {
   {
     simple_mem_stack<double>::scope callback_memory(mem);
-    problem.eval(points, n_points, outs, mem);
+    if constexpr(std::is_same_v<Writer, std::nullptr_t>)
+      problem.eval(points, n_points, outs, mem);
+    else
+      writer->eval(points, n_points, outs, mem, weights);
   }
 
   char const trans{'T'};
