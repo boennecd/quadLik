@@ -8,6 +8,7 @@
 #include <quadLik/gaussian/genz-keister-cache.h>
 
 #include <cmath>
+#include <numeric>
 #include <random>
 
 namespace {
@@ -205,7 +206,167 @@ struct moments : quadLik::integrand {
 };
 }
 
+context("Contributions to a Gaussian integral") {
+  test_that("the M-step uses the random effects evaluated by the E-step") {
+    using namespace quadLik;
+    // b ~ N(0, 3), Y | b ~ N(alpha*b, 1). Observe Y=1 at old alpha=1.
+    // The posterior has mean and variance 3/4. At trial alpha=0 the
+    // gradient is E[b | Y] and the Hessian is -E[b^2 | Y].
+    struct likelihood final : integrand {
+      mutable size_t evaluations = 0;
+      size_t n_vars() const override { return 1; }
+      size_t n_out() const override { return 3; }
+      void eval(double const *x, size_t n, double *out,
+                simple_mem_stack<double> &) const override {
+        evaluations += n;
+        for(size_t i = 0; i < n; ++i) {
+          double const b = x[i];
+          out[i] = std::exp(-.5*(1-b)*(1-b));
+          out[i+n] = b*out[i];
+          out[i+2*n] = b*out[i+n];
+        }
+      }
+      double log_integrand(double const *b, simple_mem_stack<double> &) const override {
+        return -.5*(1-*b)*(1-*b);
+      }
+      double log_integrand_grad(double const *b, double *g,
+                                simple_mem_stack<double> &mem) const override {
+        *g = 1-*b;
+        return log_integrand(b, mem);
+      }
+      void log_integrand_hess(double const *, double *H,
+                              simple_mem_stack<double> &) const override { *H = -1; }
+    } model;
+    simple_mem_stack<double> mem;
+    arma::mat const S(1, 1, arma::fill::value(3.));
+    gaussian::rescale_problem scaled(S, model);
+    gaussian::adaptive_problem adapted(scaled, mem);
+    auto check = [&](auto const &rule) {
+      auto const expected = integrate(rule, adapted, mem);
+      size_t const n = n_points(rule, model.n_vars());
+      std::vector<double> b(n), mass(n);
+      model.evaluations = 0;
+      auto const sums = integrate(rule, adapted, mem, save_contributions(0, b, mass));
+      expect_true(model.evaluations == n);
+      expect_true(sums == expected);
+      double const total = std::accumulate(mass.begin(), mass.end(), 0.);
+      double mean = 0, second = 0;
+      for(size_t i = 0; i < n; ++i) {
+        double const w = mass[i] / total;
+        mean += w*b[i];
+        second += w*b[i]*b[i];
+      }
+      expect_true(std::abs(total - sums[0]) < 1e-13);
+      expect_true(std::abs(mean - sums[1]/total) < 1e-13);
+      expect_true(std::abs(second - sums[2]/total) < 1e-13);
+      expect_true(std::abs(mean - .75) < 1e-10);
+      expect_true(std::abs(second - mean*mean - .75) < 1e-10);
+      expect_true(std::abs(-second + 1.3125) < 1e-10);
+    };
+    check(gaussian::hermite{8});
+    check(gaussian::make_genz_keister_grid(1, 10, 4));
+  }
+
+  test_that("a shifted model returns the same rows and signed masses across batches") {
+    using namespace quadLik;
+    struct polynomial final : integrand {
+      size_t n_vars() const override { return 2; }
+      size_t n_out() const override { return 2; }
+      void eval(double const *x, size_t n, double *out,
+                simple_mem_stack<double> &mem) const override {
+        mem.reset_to_mark();
+        std::fill_n(mem.get(32), 32, -123.);
+        for(size_t i = 0; i < n; ++i) {
+          out[i] = x[i] + 2*x[i+n];
+          out[i+n] = 1.;
+        }
+      }
+    } model;
+    simple_mem_stack<double> mem;
+    arma::mat const S{{4., 1.}, {1., 2.}};
+    arma::vec const mu{.25, -.5};
+    gaussian::rescale_shift_problem<false> shifted(S, mu, model);
+    auto check = [&](auto const &rule, size_t n, bool signed_rule, auto... options) {
+      CATCH_REQUIRE(n_points(rule, 2) == n);
+      std::vector<double> x(2*n+1, 99.), w(n+1, 99.);
+      double sums[2];
+      save_contributions save(1, x.data(), 2*n, w.data(), n);
+      integrate(sums, rule, shifted, mem, save, options...);
+      auto const expected = integrate(rule, shifted, mem, options...);
+      expect_true(std::equal(expected.begin(), expected.end(), sums));
+      expect_true(x.back() == 99.);
+      expect_true(w.back() == 99.);
+      expect_true((*std::min_element(w.begin(), w.end()) < 0) == signed_rule);
+      double first = 0, cov = 0;
+      for(size_t i = 0; i < n; ++i) {
+        first += w[i]*(x[i] + 2*x[n+i]);
+        cov += w[i]*(x[i]-mu[0])*(x[n+i]-mu[1]);
+      }
+      expect_true(std::abs(first - sums[0]) < 1e-13);
+      expect_true(std::abs(first + .75) < 1e-13);
+      expect_true(std::abs(cov - S(0,1)) < 1e-13);
+      expect_true(std::abs(sums[1] - 1.) < 1e-13);
+      std::vector<double> again(2*n), mass(n);
+      auto const result = integrate(rule, shifted, mem, save_contributions(1, again, mass), options...);
+      expect_true(std::equal(again.begin(), again.end(), x.begin()));
+      expect_true(std::equal(mass.begin(), mass.end(), w.begin()));
+      expect_true(std::equal(result.begin(), result.end(), sums));
+    };
+    check(gaussian::hermite_rule(5), 25, false, 7);
+    // The final sparse batch has two rows. The saved columns have stride 37.
+    check(gaussian::make_genz_keister_grid(2, 5, 7), 37, true);
+    check(gaussian::genz_keister{5}, 37, true, 7);
+    check(gaussian::genz_keister_cached{5}, 37, true, 7);
+  }
+
+  test_that("invalid buffers and oversized rules fail before evaluation") {
+    using namespace quadLik;
+    simple_mem_stack<double> mem;
+    point_indicator model({0.,0.});
+    gaussian::hermite const rule{3};
+    std::vector<double> x(18, 3.), w(9, 4.);
+    auto run = [&](save_contributions save) { integrate(rule, model, mem, save); };
+    CATCH_REQUIRE_THROWS_AS(run({1, x, w}), std::invalid_argument);
+    CATCH_REQUIRE_THROWS_AS(run({0, x, x}), std::invalid_argument);
+    CATCH_REQUIRE_THROWS_AS(integrate(nullptr, rule, model, mem, save_contributions(0, x, w)),
+                            std::invalid_argument);
+    CATCH_REQUIRE_THROWS_AS(integrate(w.data(), rule, model, mem, save_contributions(0, x, w)),
+                            std::invalid_argument);
+    CATCH_REQUIRE_THROWS_AS(run({0, nullptr, 18, w.data(), 9}), std::invalid_argument);
+    CATCH_REQUIRE_THROWS_AS(run({0, x.data(), 17, w.data(), 9}), std::invalid_argument);
+    CATCH_REQUIRE_THROWS_AS(run({0, x.data(), 18, w.data(), 8}), std::invalid_argument);
+    CATCH_REQUIRE_THROWS_AS(n_points(rule, 0), std::invalid_argument);
+    CATCH_REQUIRE_THROWS_AS(n_points(rule, 512), std::length_error);
+    CATCH_REQUIRE_THROWS_AS(n_points(gaussian::genz_keister{16}, 512), std::length_error);
+    expect_true(model.visits == 0);
+    expect_true(x == std::vector<double>(18, 3.));
+    expect_true(w == std::vector<double>(9, 4.));
+  }
+}
+
 context("Tensor quadrature workspace") {
+  test_that("ordinary integration evaluates a batch without sizing the whole tensor") {
+    using namespace quadLik;
+    struct first_batch {};
+    struct probe final : integrand {
+      size_t n_vars() const override { return 64; }
+      size_t n_out() const override { return 1; }
+      void eval(double const *, size_t n, double *, simple_mem_stack<double> &) const override {
+        if(n == 3) throw first_batch{};
+        throw std::logic_error("Unexpected batch size");
+      }
+      void eval_with_points(double const *, size_t, double *, simple_mem_stack<double> &,
+                            double *, size_t) const override {
+        throw std::logic_error("Unexpected point storage");
+      }
+    } model;
+    simple_mem_stack<double> mem;
+    gaussian::hermite const rule{3};
+    // 3^64 does not fit in size_t. Stop after the first three evaluations.
+    CATCH_REQUIRE_THROWS_AS(n_points(rule, model.n_vars()), std::length_error);
+    CATCH_REQUIRE_THROWS_AS(integrate(rule, model, mem, 7), first_batch);
+  }
+
   test_that("post-processing can allocate scratch beside a stack-backed result") {
     struct constant : quadLik::integrand {
       size_t n_vars() const override { return 1; }

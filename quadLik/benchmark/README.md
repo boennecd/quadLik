@@ -55,11 +55,18 @@ with the intercept set to 0 and the slope set to 1.
 
 | Question | Command from the package directory |
 | --- | --- |
+| Did ordinary `integrate()` calls change between two versions? | `Rscript benchmark/bench-integrate.R /path/to/old/quadLik/include /path/to/new/quadLik/include` |
 | What does constructing a sparse grid cost as dimension and level increase? | `Rscript benchmark/bench-grid-construction.R benchmark/results/builder.csv` |
 | What happens when dimension changes at a fixed level? | `Rscript benchmark/bench-changing-dimension.R` |
 | What does a warm cache lookup cost versus retaining a grid handle, with one or two workers? | `Rscript benchmark/bench-grid-cache.R` (OpenMP required) |
 | What overhead do the pointer and Armadillo interfaces add for small kernels? | `Rscript benchmark/bench-armadillo.R` |
 | How does the Poisson example behave over all 16 levels? | `Rscript benchmark/profile-poisson.R` |
+
+`bench-integrate.R` measures the expected survival term and its gradient
+with one or three random effects. It tests prepared Hermite and Genz–Keister
+rules with and without adaptation. Each measurement times both versions
+in both orders. The script checks that all outputs agree exactly and reports
+the median and quartiles of the percentage change in time per call.
 
 The package vignette includes runtime–error plots for Poisson and adaptive mixed
 logit, and an independent Monte Carlo check of the Poisson likelihood.

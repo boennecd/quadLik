@@ -171,6 +171,49 @@ context("Armadillo quadrature interface") {
     expect_true(problem.last_batch_size == 4);
   }
 
+  test_that("saved Armadillo results own the transformed points and signed masses") {
+    gaussian_problem problem;
+    simple_mem_stack<double> mem;
+    gaussian::adaptive_problem const adaptive(problem, mem);
+    auto saved = integrate_with_contributions(gaussian::genz_keister{5}, adaptive, mem, 0, 7);
+    expect_true(problem.last_batch_size == 2);
+    // Reuse the workspace before reading the first result.
+    auto tensor = integrate_with_contributions(gaussian::hermite{5}, adaptive, mem);
+    auto check = [](integral_with_contributions const &x, size_t n) {
+      CATCH_REQUIRE(x.points.n_rows == n);
+      CATCH_REQUIRE(x.points.n_cols == 2);
+      CATCH_REQUIRE(x.mass.n_elem == n);
+      CATCH_REQUIRE(x.sums.n_elem == 1);
+      // exp(-x'x) gives posterior covariance I/3. Only the sum is post-processed.
+      expect_true(std::abs(x.sums[0] - 4./3.) < 1e-12);
+      expect_true(std::abs(arma::accu(x.mass) - 1./3.) < 1e-12);
+      arma::mat const second = x.points.t() * (x.points.each_col() % x.mass);
+      expect_true(arma::abs(second - arma::eye(2, 2)/9.).max() < 1e-12);
+    };
+    check(saved, 37);
+    check(tensor, 25);
+    expect_true(saved.mass.min() < 0);
+  }
+
+  test_that("the Armadillo wrapper saves just the requested column") {
+    struct polynomial final : arma_integrand {
+      size_t n_vars() const override { return 1; }
+      size_t n_out() const override { return 2; }
+      arma::mat eval(arma::mat const &x, simple_mem_stack<double> &) const override {
+        return arma::join_rows(x, arma::square(x));
+      }
+    } f;
+    simple_mem_stack<double> mem;
+    auto const rule = gaussian::hermite_rule(3);
+    auto const result = integrate_with_contributions(rule, f, mem, 1);
+    expect_true(result.sums.n_elem == 2);
+    expect_true(std::abs(result.sums[0]) < 1e-14);
+    expect_true(std::abs(result.sums[1] - 1.) < 1e-14);
+    expect_true(arma::abs(result.mass - arma::vec{.5, 0., .5}).max() < 1e-14);
+    CATCH_REQUIRE_THROWS_AS(integrate_with_contributions(rule, f, mem, 2),
+                            std::invalid_argument);
+  }
+
   test_that("the checked interface rejects incompatible shapes") {
     gaussian_problem problem;
     simple_mem_stack<double> mem;
@@ -226,12 +269,19 @@ context("Armadillo dimension limits") {
     gaussian_problem problem;
     simple_mem_stack<double> mem;
     problem.output_count = std::numeric_limits<arma::uword>::max();
+    CATCH_REQUIRE_THROWS_AS(integrate_with_contributions(gaussian::hermite{1}, problem, mem),
+                            std::invalid_argument);
     CATCH_REQUIRE_THROWS_AS(quadLik::eval(problem, arma::mat(2, 2), mem),
                             std::invalid_argument);
     CATCH_REQUIRE_THROWS_AS(quadLik::gaussian::integrate_hermite(1, problem, mem),
                             std::invalid_argument);
 
     problem.output_count = 1;
+    if constexpr(sizeof(arma::uword) == 4 && sizeof(size_t) > 4) {
+      problem.variable_count = 30;
+      CATCH_REQUIRE_THROWS_AS(integrate_with_contributions(gaussian::hermite{2}, problem, mem),
+                              std::invalid_argument);
+    }
     problem.variable_count = std::numeric_limits<size_t>::max() - 2;
     CATCH_REQUIRE_THROWS_AS(quadLik::gaussian::integrate_hermite(1, problem, mem, 1),
                             std::invalid_argument);
