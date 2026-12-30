@@ -565,7 +565,7 @@ context("Joint likelihood derivatives") {
     expect_true(check_adaptive_derivatives(term, {{0.,0.},{.1,-.2}}, mem).passed());
   }
 
-  test_that("a cancelled logit offset preserves the other categories") {
+  test_that("large offsets and effects preserve small logit differences") {
     arma::mat eta(2, 1);
     eta(0,0) = 1e20;
     eta(1,0) = 1.;
@@ -581,6 +581,11 @@ context("Joint likelihood derivatives") {
     expect_true(std::abs(out[1] + p*(1.-p)/2.) < 1e-14);
     expect_true(std::abs(out[2] - p*(1.-p)) < 1e-14);
     expect_true(std::abs(term.log_integrand(point, mem) - std::log(p)) < 1e-14);
+
+    // Both sums round to 1e20, but category 2 has a logit one unit higher.
+    double const large[]{0., 1e20};
+    term.eval(large, 1, out, mem);
+    expect_true(std::abs(out[0] - 1./(1.+std::exp(-1.))) < 1e-14);
   }
 
   test_that("gradient and Hessian layouts use the same unique covariance entries") {

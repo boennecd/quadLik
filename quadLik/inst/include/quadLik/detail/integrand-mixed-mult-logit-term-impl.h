@@ -17,9 +17,6 @@ mixed_mult_logit_term<comp_grad>::mixed_mult_logit_term
         ("which_category has entries with i > eta.n_rows");
 }
 
-// Center the offsets before adding the random effects. Otherwise a shared
-// offset such as 1e20 can round away the entire difference between nodes.
-// Center again at each node, including the reference category in both steps.
 template<bool comp_grad>
 void mixed_mult_logit_term<comp_grad>::observation(
     size_t k, double const *points, size_t n,
@@ -27,29 +24,29 @@ void mixed_mult_logit_term<comp_grad>::observation(
     double * __restrict__ maximum, double * __restrict__ sum,
     bool normalize) const {
   auto const offsets = eta.colptr(k);
-  double center = 0.;
-  for(size_t i = 0; i < n_vars(); ++i) center = std::max(center, offsets[i]);
-  std::fill_n(maximum, n, -center);
+  std::fill_n(maximum, n, 0.); // Include the reference category.
   for(size_t i = 0; i < n_vars(); ++i) {
-    double const offset = offsets[i] - center;
     auto lp = prob + i*n;
     for(size_t j = 0; j < n; ++j) {
-      lp[j] = offset + points[j+i*n];
+      lp[j] = offsets[i] + points[j+i*n];
       maximum[j] = std::max(maximum[j], lp[j]);
     }
   }
   auto const y = which_category[k];
-  // Only retry if centering can lose more than sqrt(epsilon) in a logit
-  // difference and the uncentered maximum is closer to zero.
-  double const limit = std::max(center / 2., 1. / std::sqrt(std::numeric_limits<double>::epsilon()));
   for(size_t j = 0; j < n; ++j) {
-    double reference = -center;
-    if(maximum[j] < -limit) {
-      // The random effects cancel the large offset. Add them first.
-      reference = maximum[j] = 0.;
+    double reference = 0.;
+    if(maximum[j] > 1. / std::sqrt(std::numeric_limits<double>::epsilon())) {
+      // Large logits can round to the same value. Subtract their common
+      // scale before restoring the rounding error of each sum (FastTwoSum).
+      reference = -maximum[j];
+      maximum[j] = reference;
       for(size_t i = 0; i < n_vars(); ++i) {
-        prob[j+i*n] = offsets[i] + points[j+i*n];
-        maximum[j] = std::max(maximum[j], prob[j+i*n]);
+        double a = offsets[i], b = points[j+i*n];
+        if(std::abs(a) < std::abs(b)) std::swap(a, b);
+        double &lp = prob[j+i*n];
+        double const error = (a - lp) + b;
+        lp = (lp + reference) + error;
+        maximum[j] = std::max(maximum[j], lp);
       }
     }
     sum[j] = std::exp(reference - maximum[j]);
