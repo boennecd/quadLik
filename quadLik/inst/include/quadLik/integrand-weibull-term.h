@@ -3,6 +3,7 @@
 #define QUADLIK_INTEGRAND_WEIBULL_TERM_H
 
 #include "quadrature.h"
+#include "detail/term-input.h"
 #include <armadillo>
 #include <cmath>
 #include <stdexcept>
@@ -15,13 +16,15 @@ namespace quadLik {
  * densities and right-censored observations contribute survival probabilities.
  * With comp_grad, the cluster likelihood is followed by its derivatives
  * with respect to eta, shape and Z (column-major), in that order.
+ * Borrow event or Z with std::cref. Keep event fixed because the constructor
+ * precomputes the event count and log factor. It also combines time and eta.
  */
 template<bool comp_grad = false>
 class mixed_weibull_term final : public integrand {
   arma::vec log_ratio;
-  arma::vec event;
+  detail::term_input<arma::vec> indicators;
   double const shape;
-  arma::mat Z;
+  detail::term_input<arma::mat> design;
   double log_factor = 0;
   size_t events = 0;
 
@@ -29,6 +32,8 @@ class mixed_weibull_term final : public integrand {
   // parameter scores or point derivatives in the caller's buffers.
   double evaluate(double const *point, size_t stride, double *scores,
                   double *grad, double *hess) const {
+    auto const &event = indicators.get();
+    auto const &Z = design.get();
     size_t const n = event.n_elem, d = n_vars();
     double value = log_factor;
     double shape_score = events / shape;
@@ -62,9 +67,12 @@ class mixed_weibull_term final : public integrand {
   }
 
 public:
-  mixed_weibull_term(arma::vec const &time, arma::vec const &event, double shape,
-                     arma::vec const &eta, arma::mat const &Z):
-    log_ratio(time.n_elem), event(event), shape(shape), Z(Z) {
+  template<class Events = arma::vec, class Matrix = arma::mat>
+  mixed_weibull_term(arma::vec const &time, Events const &events_in, double shape,
+                     arma::vec const &eta, Matrix const &Z_in):
+    log_ratio(time.n_elem), indicators(events_in), shape(shape), design(Z_in) {
+    auto const &event = indicators.get();
+    auto const &Z = design.get();
     if(time.is_empty() || event.n_elem != time.n_elem || eta.n_elem != time.n_elem ||
        Z.n_cols != time.n_elem || Z.n_rows == 0)
       throw std::invalid_argument("Supply one time, event, offset and column of Z per observation");
@@ -84,13 +92,14 @@ public:
     }
   }
 
+  template<class Loading = arma::vec>
   mixed_weibull_term(double time, bool event, double shape, double eta,
-                     arma::vec const &z):
+                     Loading const &z):
     mixed_weibull_term(arma::vec{time}, arma::vec{double(event)},
                        shape, arma::vec{eta}, z) {}
 
-  size_t n_vars() const override { return Z.n_rows; }
-  size_t n_out() const override { return comp_grad ? 2 + event.n_elem + Z.n_elem : 1; }
+  size_t n_vars() const override { return design.get().n_rows; }
+  size_t n_out() const override { return comp_grad ? 2 + log_ratio.n_elem + design.get().n_elem : 1; }
 
   void eval(double const *points, size_t n, double *out,
             simple_mem_stack<double> &) const override {
@@ -100,10 +109,10 @@ public:
       out[i] = value;
       if constexpr(comp_grad) {
         // Scale the scores only after all observations have contributed.
-        for(size_t j = 0; j <= event.n_elem; ++j)
+        for(size_t j = 0; j <= log_ratio.n_elem; ++j)
           scores[j*n] = value == 0 ? 0 : value * scores[j*n];
-        double *dz = scores + (event.n_elem + 1)*n;
-        for(size_t j = 0; j < event.n_elem; ++j)
+        double *dz = scores + (log_ratio.n_elem + 1)*n;
+        for(size_t j = 0; j < log_ratio.n_elem; ++j)
           for(size_t k = 0; k < n_vars(); ++k)
             dz[(j*n_vars() + k)*n] = scores[j*n] * points[i + k*n];
       }

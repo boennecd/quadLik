@@ -99,7 +99,7 @@ double expected_survival_term_to_R
    size_t const target_size = 128, bool const use_adaptive = true,
    std::string method = "hermite"){
   simple_mem_stack<double>::scope scratch(R_mem);
-  expected_survival_term<false> surv_term(eta, ws, M);
+  expected_survival_term<false> surv_term(std::cref(eta), std::cref(ws), std::cref(M));
   gaussian::rescale_problem prob(Sigma, std::move(surv_term));
 
   auto const res = integrate_scaled(prob, order, method, target_size, use_adaptive);
@@ -143,7 +143,7 @@ double mixed_mult_logit_term_to_R
    std::string method = "hermite"){
   simple_mem_stack<double>::scope scratch(R_mem);
 
-  mixed_mult_logit_term<false> logit_term(eta, which_category);
+  mixed_mult_logit_term<false> logit_term(std::cref(eta), std::cref(which_category));
   gaussian::rescale_problem prob(Sigma, std::move(logit_term));
 
   auto const res = integrate_scaled(prob, order, method, target_size, use_adaptive);
@@ -162,7 +162,7 @@ Rcpp::NumericVector mixed_mult_logit_term_grad
    std::string method = "hermite"){
   simple_mem_stack<double>::scope scratch(R_mem);
 
-  mixed_mult_logit_term<true> logit_term(eta, which_category);
+  mixed_mult_logit_term<true> logit_term(std::cref(eta), std::cref(which_category));
   gaussian::rescale_problem prob(Sigma, std::move(logit_term));
 
   auto const res = integrate_scaled(prob, order, method, target_size, use_adaptive);
@@ -191,10 +191,11 @@ double mixed_mult_logit_n_weibull_term
    std::string method = "hermite"){
   simple_mem_stack<double>::scope scratch(R_mem);
 
-  mixed_mult_logit_term<false> logit(eta, which_category);
+  mixed_mult_logit_term<false> logit(std::cref(eta), std::cref(which_category));
   if(!Rf_isNumeric(event) && TYPEOF(event) != LGLSXP)
     Rcpp::stop("Supply numeric or logical event indicators");
-  mixed_weibull_term<false> weibull(time, Rcpp::as<arma::vec>(event), shape, eta_weibull, Z);
+  auto const indicators = Rcpp::as<arma::vec>(event);
+  mixed_weibull_term<false> weibull(time, std::cref(indicators), shape, eta_weibull, std::cref(Z));
   integrands::likelihood_product prob_comb(std::move(logit), std::move(weibull));
   gaussian::rescale_problem prob_scaled(Sigma, std::move(prob_comb));
 

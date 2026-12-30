@@ -6,13 +6,14 @@
 namespace quadLik {
 
 template<bool comp_grad>
+template<class Eta, class Categories>
 mixed_mult_logit_term<comp_grad>::mixed_mult_logit_term
-  (arma::mat const &eta, arma::uvec const &which_category):
-  eta{eta}, which_category{which_category} {
-  if(which_category.n_elem != eta.n_cols)
+  (Eta const &eta, Categories const &which_category):
+  offsets(eta), categories(which_category) {
+  if(categories.get().n_elem != offsets.get().n_cols)
     throw std::invalid_argument("which_category.n_elem != eta.n_cols");
-  for(arma::uword i : which_category)
-    if(i > eta.n_rows)
+  for(arma::uword i : categories.get())
+    if(i > offsets.get().n_rows)
       throw std::invalid_argument
         ("which_category has entries with i > eta.n_rows");
 }
@@ -21,6 +22,8 @@ template<bool comp_grad>
 void mixed_mult_logit_term<comp_grad>::eval
   (double const *points, size_t const n_points, double * __restrict__ outs,
    simple_mem_stack<double> &mem) const {
+  auto const &eta = offsets.get();
+  auto const &which_category = categories.get();
   simple_mem_stack<double>::scope scratch(mem);
   size_t const columns = eta.n_cols * n_vars();
   double * const denoms = mem.get(n_points * eta.n_cols);
@@ -82,6 +85,8 @@ void mixed_mult_logit_term<comp_grad>::eval
 template<bool comp_grad>
 double mixed_mult_logit_term<comp_grad>::log_integrand
   (double const *point, simple_mem_stack<double> &mem) const {
+  auto const &eta = offsets.get();
+  auto const &which_category = categories.get();
   simple_mem_stack<double>::scope scratch(mem);
   double * const __restrict__ lp{mem.get(n_vars())};
 
@@ -107,6 +112,8 @@ template<bool comp_grad>
 double mixed_mult_logit_term<comp_grad>::log_integrand_grad
   (double const *point, double * __restrict__ grad,
    simple_mem_stack<double> &mem) const {
+  auto const &eta = offsets.get();
+  auto const &which_category = categories.get();
   simple_mem_stack<double>::scope scratch(mem);
   double * const __restrict__ lp{mem.get(2 * n_vars())},
          * const __restrict__ lp_exp{lp + n_vars()};
@@ -141,6 +148,7 @@ template<bool comp_grad>
 void mixed_mult_logit_term<comp_grad>::log_integrand_hess
   (double const *point, double *hess,
  simple_mem_stack<double> &mem) const {
+  auto const &eta = offsets.get();
   simple_mem_stack<double>::scope scratch(mem);
   double * const __restrict__ lp_exp{mem.get(n_vars())};
 

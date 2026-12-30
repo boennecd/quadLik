@@ -187,6 +187,61 @@ context("Joint likelihood derivatives") {
     verify(std::move(pointers));
   }
 
+  test_that("moved wrappers read borrowed survival data and save the same contributions") {
+    simple_mem_stack<double> mem;
+    double offsets[]{.1, -.2};
+    arma::vec eta(offsets, 2, false), weights{.3, .7};
+    arma::mat design{{.4, .2}, {-.1, .3}}, S{{.8, .1}, {.1, .6}};
+    expected_survival_term<true> term(std::cref(eta), std::cref(weights), std::cref(design));
+    auto copy = term;
+    // Change the data before adaptation to distinguish references from copies.
+    offsets[0] += .2;
+    weights[1] *= .5;
+    design(0, 1) -= .1;
+    auto integrate_term = [&](auto value) {
+      rescale_problem scaled(S, std::move(value), gradient);
+      adaptive_model adapted(std::move(scaled), mem);
+      auto moved = std::move(adapted);
+      return integrate_with_contributions(hermite{8}, moved, mem);
+    };
+    auto actual = integrate_term(std::move(copy));
+    auto expected = integrate_term(expected_survival_term<true>(eta, weights, design));
+    expect_true(arma::all(actual.sums == expected.sums));
+    expect_true(arma::all(actual.mass == expected.mass));
+    expect_true(arma::all(arma::vectorise(actual.points == expected.points)));
+    arma::vec short_weights{1.};
+    CATCH_REQUIRE_THROWS_AS(expected_survival_term<>(std::cref(eta), std::cref(short_weights),
+                                                    std::cref(design)), std::invalid_argument);
+  }
+
+  test_that("each built-in input can be borrowed independently") {
+    simple_mem_stack<double> mem;
+    arma::mat eta{{.1, -.2}, {-.3, .2}}, Z{{.3, .4}, {.1, -.2}};
+    arma::uvec category{1, 0};
+    arma::vec time{.6, 1.2}, event{1., 0.}, offset{.1, -.1};
+    mixed_mult_logit_term<true> logit(std::cref(eta), category);
+    mixed_weibull_term<true> weibull(time, std::cref(event), 1.2, offset, std::cref(Z));
+    auto model = integrands::likelihood_product(std::move(logit), std::move(weibull));
+    eta(0, 1) += .4;
+    Z(1, 0) -= .2;
+    category.zeros();
+    auto expected = integrands::likelihood_product(
+      mixed_mult_logit_term<true>(eta, arma::uvec{1, 0}),
+      mixed_weibull_term<true>(time, event, 1.2, offset, Z));
+    auto compare = [&](integrand const &a, integrand const &b) {
+      expect_true(integrate(hermite{8}, a, mem) == integrate(hermite{8}, b, mem));
+      expect_true(check_adaptive_derivatives(a, {{.1, .2}, {-.1, .4}}, mem).passed());
+    };
+    compare(model, expected);
+    arma::vec z{.3, -.4};
+    mixed_weibull_term<true> scalar(.7, true, 1.2, .5, std::cref(z));
+    z[0] = .2;
+    compare(scalar, mixed_weibull_term<true>(.7, true, 1.2, .5, z));
+    arma::uvec invalid{0, 3};
+    CATCH_REQUIRE_THROWS_AS(mixed_mult_logit_term<>(std::cref(eta), std::cref(invalid)),
+                            std::invalid_argument);
+  }
+
   test_that("copies retain values and explicit references follow their factors") {
     simple_mem_stack<double> mem;
     exponential factor({.2}, false);

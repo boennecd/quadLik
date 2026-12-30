@@ -46,8 +46,8 @@ int main() {
   arma::mat const Z{{0.25, -0.125}, {-0.15, 0.075}};
   arma::mat const covariance{{1., 0.}, {0., 1.}};
   mixed_weibull_term<true> term(arma::vec{0.8, 1.1}, arma::vec{0, 1}, 1.2,
-                            arma::vec{-0.2, 0.1}, Z);
-  gaussian::rescale_problem model(covariance, term);
+                            arma::vec{-0.2, 0.1}, std::cref(Z));
+  gaussian::rescale_problem model(covariance, std::move(term));
   gaussian::adaptive_model adaptive(std::cref(model), mem);
   auto const grid = gaussian::make_genz_keister_grid(2, 16);
   // Keep the transformed coordinates and the contribution to the likelihood.

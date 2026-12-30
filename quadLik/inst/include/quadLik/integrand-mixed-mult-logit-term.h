@@ -3,6 +3,7 @@
 #define QUADLIK_INTEGRAND_MIXED_MULT_LOGIT_TERM_H
 
 #include "quadrature.h"
+#include "detail/term-input.h"
 #include <armadillo>
 
 namespace quadLik {
@@ -21,6 +22,7 @@ namespace quadLik {
  *
  *  If the gradient is required, the first output is the integral and the next
  *  elements are the gradients w.r.t. the eta matrix.
+ *  Pass std::cref for each array to borrow. Keep dimensions and categories fixed.
  */
 template<bool comp_grad = false>
 class mixed_mult_logit_term final : public integrand {
@@ -28,16 +30,16 @@ class mixed_mult_logit_term final : public integrand {
    * the fixed offsets in the linear predictor stored
    * (K - 1) x <number of outcomes> matrix
    */
-  arma::mat eta;
-  // the category of each outcome. It is zero indexed
-  arma::uvec which_category;
+  detail::term_input<arma::mat> offsets;
+  // The category of each outcome is zero indexed.
+  detail::term_input<arma::uvec> categories;
 
-  size_t const v_n_vars = eta.n_rows,
-               v_n_out{comp_grad ? 1 + eta.n_rows * eta.n_cols: 1};
+  size_t const v_n_vars = offsets.get().n_rows,
+               v_n_out{comp_grad ? 1 + offsets.get().n_elem : 1};
 
 public:
-  mixed_mult_logit_term
-    (arma::mat const &eta, arma::uvec const &which_category);
+  template<class Eta = arma::mat, class Categories = arma::uvec>
+  mixed_mult_logit_term(Eta const &eta, Categories const &which_category);
 
   size_t n_vars() const { return v_n_vars; }
   size_t n_out() const { return v_n_out; }
