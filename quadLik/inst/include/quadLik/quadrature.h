@@ -22,6 +22,10 @@ enum class likelihood_outputs { value_gradient, value_gradient_hessian };
 /// Supply g(x) at the points requested by the rule. The rule defines the
 /// domain and integration measure. Fixed rules require the dimensions and
 /// either eval() or a log layout and eval_log(). Mode derivatives use x.
+/// For direct calls to these callbacks, keep output buffers disjoint from
+/// the input points, model data and each other. The built-in rules do this
+/// for you. Access each output only through its supplied pointer or a view
+/// derived from it during the call.
 struct integrand {
 protected:
   std::optional<likelihood_outputs> log_outputs;
@@ -35,7 +39,8 @@ public:
 
   /// Positive likelihoods supply log L, parameter scores and optionally the
   /// log Hessian, in the same column order as eval(). No weights or scaling.
-  virtual void eval_log(double const *, size_t, double *, simple_mem_stack<double> &) const {
+  virtual void eval_log(double const *, size_t, double * __restrict__,
+                        simple_mem_stack<double> &) const {
     throw std::logic_error("Supply eval_log() for a log likelihood");
   }
 
@@ -265,6 +270,8 @@ inline size_t parameter_count(size_t outputs, likelihood_outputs layout) {
 }
 
 // Convert log f, score s and log Hessian H to v, v*s and v*(H + s*s').
+// The accumulator tracks the shift across batches. Direct evaluation
+// uses the default shift of zero to return raw values and derivatives.
 // Keep the scores intact until all Hessian entries have been formed.
 // The score products and scaled contributions must fit in a double.
 inline void exponentiate(double *out, size_t n, size_t width,
@@ -331,7 +338,7 @@ inline void contribution_writer::eval(double const *points, size_t n, double *ou
   record(n, out, weights);
 }
 
-inline void integrand::eval(double const *points, size_t n, double *out,
+inline void integrand::eval(double const *points, size_t n, double * __restrict__ out,
                             simple_mem_stack<double> &mem) const {
   if(!log_outputs) throw std::logic_error("Supply eval() or select a log likelihood layout");
   simple_mem_stack<double>::scope callback(mem);
@@ -358,7 +365,8 @@ public:
   size_t n_vars() const override { return v_n_vars; }
   size_t n_out() const override { return v_n_out; }
 
-  void eval_log(double const *, size_t, double *, simple_mem_stack<double> &) const override;
+  void eval_log(double const *, size_t, double * __restrict__,
+                simple_mem_stack<double> &) const override;
 
   void post_process(double *, simple_mem_stack<double> &) const override;
 

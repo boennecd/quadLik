@@ -86,12 +86,12 @@ namespace detail {
 template<bool Save = false>
 inline void adaptive_batch(integrand const &problem, arma::vec const &mu,
                            arma::mat const &C, double log_jacobian,
-                           double const *points, size_t n, double *out,
+                           double const *points, size_t n, double * __restrict__ out,
                            simple_mem_stack<double> &mem,
                            double *saved = nullptr, size_t stride = 0) {
   simple_mem_stack<double>::scope scratch(mem);
   size_t const d = problem.n_vars(), width = problem.n_out();
-  auto u = mem.get(n*d);
+  double * const __restrict__ u = mem.get(n*d);
   std::copy_n(points, n*d, u);
   int const rows = n, cols = d;
   constexpr double one = 1.;
@@ -125,8 +125,8 @@ inline void adaptive_batch(integrand const &problem, arma::vec const &mu,
 
 template<bool Save>
 inline void adaptive_problem::eval_impl
-  (double const *x, size_t n, double *out, simple_mem_stack<double> &mem,
-   double *saved, size_t stride) const {
+  (double const *x, size_t n, double * __restrict__ out,
+   simple_mem_stack<double> &mem, double *saved, size_t stride) const {
   detail::adaptive_batch<Save>(problem, mu, C, log_jacobian, x, n, out, mem, saved, stride);
 }
 

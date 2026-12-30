@@ -92,8 +92,8 @@ public:
   size_t n_vars() const override { return Z.n_rows; }
   size_t n_out() const override { return comp_grad ? 2 + event.n_elem + Z.n_elem : 1; }
 
-  void eval_log(double const *points, size_t n, double *out,
-            simple_mem_stack<double> &) const override {
+  void eval_log(double const *points, size_t n, double * __restrict__ out,
+                simple_mem_stack<double> &) const override {
     for(size_t i = 0; i < n; ++i) {
       double *scores = comp_grad ? out + i + n : nullptr;
       out[i] = evaluate(points + i, n, scores, nullptr, nullptr);

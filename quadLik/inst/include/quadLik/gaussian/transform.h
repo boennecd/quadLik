@@ -71,12 +71,12 @@ public:
   size_t n_vars() const override { return v_n_vars; }
   size_t n_out() const override { return v_n_out; }
 
-  void eval(double const *x, size_t n, double *out,
+  void eval(double const *x, size_t n, double * __restrict__ out,
             simple_mem_stack<double> &mem) const override {
     if(log_layout()) return integrand::eval(x, n, out, mem);
     eval_impl<false>(x, n, out, mem, nullptr, 0);
   }
-  void eval_log(double const *x, size_t n, double *out,
+  void eval_log(double const *x, size_t n, double * __restrict__ out,
                 simple_mem_stack<double> &mem) const override {
     if(!log_layout()) return integrand::eval_log(x, n, out, mem);
     eval_impl<false>(x, n, out, mem, nullptr, 0);
@@ -138,12 +138,12 @@ public:
     if(!d) throw std::logic_error("Specify a likelihood layout to count parameters");
     return d;
   }
-  void eval(double const *x, size_t n, double *out,
+  void eval(double const *x, size_t n, double * __restrict__ out,
             simple_mem_stack<double> &mem) const override {
     if(log_layout()) return integrand::eval(x, n, out, mem);
     eval_impl<false>(x, n, out, mem, nullptr, 0);
   }
-  void eval_log(double const *x, size_t n, double *out,
+  void eval_log(double const *x, size_t n, double * __restrict__ out,
                 simple_mem_stack<double> &mem) const override {
     if(!log_layout()) return integrand::eval_log(x, n, out, mem);
     eval_impl<false>(x, n, out, mem, nullptr, 0);
@@ -196,12 +196,12 @@ public:
   size_t n_vars() const override { return v_n_vars; }
   size_t n_out() const override { return v_n_out; }
 
-  void eval(double const *x, size_t n, double *out,
+  void eval(double const *x, size_t n, double * __restrict__ out,
             simple_mem_stack<double> &mem) const override {
     if(log_layout()) return integrand::eval(x, n, out, mem);
     eval_impl<false>(x, n, out, mem, nullptr, 0);
   }
-  void eval_log(double const *x, size_t n, double *out,
+  void eval_log(double const *x, size_t n, double * __restrict__ out,
                 simple_mem_stack<double> &mem) const override {
     if(!log_layout()) return integrand::eval_log(x, n, out, mem);
     eval_impl<false>(x, n, out, mem, nullptr, 0);

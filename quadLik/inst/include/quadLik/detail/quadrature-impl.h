@@ -25,13 +25,14 @@ inline likelihood_product::likelihood_product
 }
 
 inline void likelihood_product::eval_log(
-    double const *points, size_t n, double *out, simple_mem_stack<double> &mem) const {
+    double const *points, size_t n, double * __restrict__ out,
+    simple_mem_stack<double> &mem) const {
   auto const layout = *log_layout();
   auto const d = likelihood_detail::parameter_count(v_n_out, layout);
   std::fill_n(out, n, 0.);
   if(problems.empty() || !n) return;
   simple_mem_stack<double>::scope scratch(mem);
-  auto const factor = mem.get(n * max_width);
+  double * const __restrict__ factor = mem.get(n * max_width);
   // Cross-factor log curvature is zero. The outer product of scores
   // supplies the mixed derivatives when the batch is exponentiated.
   bool const second = layout == likelihood_outputs::value_gradient_hessian;

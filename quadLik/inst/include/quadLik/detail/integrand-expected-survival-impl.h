@@ -20,8 +20,7 @@ void expected_survival_term<comp_grad>::eval_log
    simple_mem_stack<double> &mem) const {
   simple_mem_stack<double>::scope scratch(mem);
   size_t const n_lps = M.n_rows;
-  double * const __restrict__ lps{comp_grad ? outs + n_points
-                                            : mem.get(n_lps * n_points)};
+  double * const lps = comp_grad ? outs + n_points : mem.get(n_lps * n_points);
 
   // add the offset
   for(size_t i = 0; i < n_lps; ++i)
@@ -51,19 +50,13 @@ void expected_survival_term<comp_grad>::eval_log
   }
 
   if constexpr(comp_grad){
-    double * const d_lps{outs + n_points};
-    // the derivatives w.r.t. eta are already set
-    outs += n_points;
-
-    // compute the derivatives w.r.t. M
-    outs += n_points * n_lps;
-
+    // lps already holds the eta scores. The M scores follow in disjoint columns.
+    double * const __restrict__ d_M = outs + n_points * (1 + n_lps);
     for(size_t k = 0; k < n_vars(); ++k)
       for(size_t i = 0; i < n_lps; ++i)
         for(size_t j = 0; j < n_points; ++j)
-          outs[j + i * n_points + k * n_points * n_lps] =
-            d_lps[j + i * n_points] * points[j + k * n_points];
-
+          d_M[j + i * n_points + k * n_points * n_lps] =
+            lps[j + i * n_points] * points[j + k * n_points];
   }
 }
 

@@ -22,8 +22,10 @@ mixed_mult_logit_term<comp_grad>::mixed_mult_logit_term
 // Center again at each node, including the reference category in both steps.
 template<bool comp_grad>
 void mixed_mult_logit_term<comp_grad>::observation(
-    size_t k, double const *points, size_t n, double *value, double *prob,
-    double *maximum, double *sum, bool normalize) const {
+    size_t k, double const *points, size_t n,
+    double * __restrict__ value, double * __restrict__ prob,
+    double * __restrict__ maximum, double * __restrict__ sum,
+    bool normalize) const {
   auto const offsets = eta.colptr(k);
   double center = 0.;
   for(size_t i = 0; i < n_vars(); ++i) center = std::max(center, offsets[i]);
@@ -68,12 +70,14 @@ double mixed_mult_logit_term<comp_grad>::observation(
 
 template<bool comp_grad>
 void mixed_mult_logit_term<comp_grad>::eval_log(
-    double const *points, size_t n, double *out, simple_mem_stack<double> &mem) const {
+    double const *points, size_t n, double * __restrict__ out,
+    simple_mem_stack<double> &mem) const {
   simple_mem_stack<double>::scope scratch(mem);
   auto maximum = mem.get(n), sum = mem.get(n);
   auto tmp = comp_grad ? nullptr : mem.get(n*n_vars());
   std::fill_n(out, n, 0.);
   for(size_t k = 0; k < eta.n_cols; ++k) {
+    // The value occupies column zero. Each probability block starts after it.
     auto prob = comp_grad ? out + (1+k*n_vars())*n : tmp;
     observation(k, points, n, out, prob, maximum, sum, comp_grad);
     if constexpr(comp_grad)
@@ -89,7 +93,7 @@ template<bool comp_grad>
 double mixed_mult_logit_term<comp_grad>::log_integrand(
     double const *point, simple_mem_stack<double> &mem) const {
   simple_mem_stack<double>::scope scratch(mem);
-  auto prob = mem.get(n_vars());
+  double * const __restrict__ prob = mem.get(n_vars());
   double value = 0.;
   for(size_t k = 0; k < eta.n_cols; ++k)
     value += observation(k, point, prob);
@@ -98,9 +102,10 @@ double mixed_mult_logit_term<comp_grad>::log_integrand(
 
 template<bool comp_grad>
 double mixed_mult_logit_term<comp_grad>::log_integrand_grad(
-    double const *point, double *grad, simple_mem_stack<double> &mem) const {
+    double const *point, double * __restrict__ grad,
+    simple_mem_stack<double> &mem) const {
   simple_mem_stack<double>::scope scratch(mem);
-  auto prob = mem.get(n_vars());
+  double * const __restrict__ prob = mem.get(n_vars());
   double value = 0.;
   std::fill_n(grad, n_vars(), 0.);
   for(size_t k = 0; k < eta.n_cols; ++k) {
@@ -115,7 +120,7 @@ template<bool comp_grad>
 void mixed_mult_logit_term<comp_grad>::log_integrand_hess(
     double const *point, double *hess, simple_mem_stack<double> &mem) const {
   simple_mem_stack<double>::scope scratch(mem);
-  auto prob = mem.get(n_vars());
+  double * const __restrict__ prob = mem.get(n_vars());
   std::fill_n(hess, n_vars()*n_vars(), 0.);
   for(size_t k = 0; k < eta.n_cols; ++k) {
     observation(k, point, prob);

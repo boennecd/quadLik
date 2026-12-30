@@ -43,7 +43,7 @@ public:
   }
 
   template<class Writer = std::nullptr_t>
-  void add(double *out, size_t n, double const *points, double const *weights,
+  void add(double * __restrict__ out, size_t n, double const *points, double const *weights,
            simple_mem_stack<double> &mem, Writer writer = nullptr) {
     auto const layout = problem.log_layout();
     {
