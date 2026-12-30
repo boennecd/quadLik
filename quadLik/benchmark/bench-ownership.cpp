@@ -121,6 +121,20 @@ void run() {
   observe(moved);
   if(allocated.objects || allocated.aligned) std::abort();
 
+  // Construct a survival term over a caller's 32-row buffers, then transfer
+  // the term into the covariance transform. Only the input policy differs.
+  arma::vec offset(32, arma::fill::zeros);
+  arma::mat Z(32, 2, arma::fill::value(.2));
+  constexpr auto gradient = likelihood_outputs::value_gradient;
+  measure("copy inputs", 10000, [&] {
+    expected_survival_term<true> term(offset, ones, Z);
+    observe(rescale_problem(S, std::move(term), gradient));
+  });
+  measure("borrow inputs", 10000, [&] {
+    expected_survival_term<true> term(std::cref(offset), std::cref(ones), std::cref(Z));
+    observe(rescale_problem(S, std::move(term), gradient));
+  });
+
   measure("values", 100000, [&] { observe(values()); });
   measure("pointers", 100000, [&] { observe(pointers()); });
 #endif

@@ -86,7 +86,7 @@ g++ $flags -Iinst/include -I"$PSQN_INCLUDE" benchmark/bench-ownership.cpp $libs 
 ```
 
 For the pointer implementation, set `BASE_INCLUDE` to `quadLik/inst/include`
-from commit `72843b6`. Use the same benchmark source.
+from commit `5e2b841`. Use the same benchmark source.
 
 ```sh
 g++ $flags -DQUADLIK_BASELINE -I"$BASE_INCLUDE" -I"$PSQN_INCLUDE" \
@@ -97,8 +97,10 @@ diff <(grep '^ ' baseline.txt) <(grep '^ ' owning.txt)
 
 Each worker uses its own workspace and output buffer. The program measures
 product construction, construction with Gaussian transformations and
-integration with a prepared model. The two additional construction cases
-use a vector of values and a vector of unique pointers. Each worker warms
+integration with a prepared model. The runtime-sized products use a vector of
+values or a vector of unique pointers. The survival cases copy or borrow
+32 offsets, 32 weights and a 32-by-2 design matrix. Both cases move the
+term into the same covariance transformation. Each worker warms
 the workspace before timing. The table shows elapsed nanoseconds per
 iteration and allocation counts and bytes per call on the first worker.
 The linker counts calls from the executable to scalar `operator new` and
