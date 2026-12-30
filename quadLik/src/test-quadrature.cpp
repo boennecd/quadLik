@@ -145,7 +145,8 @@ context("Likelihood products and Gaussian transformations") {
 namespace downstream {
 struct point_rule { double point; };
 
-inline void integrate_rule(double *out, point_rule rule, quadLik::integrand const &f,
+template<class T>
+inline void integrate_rule(T *out, point_rule rule, quadLik::integrand const &f,
                            quadLik::simple_mem_stack<double> &mem) {
   f.eval(&rule.point, 1, out, mem);
   f.post_process(out, mem);
@@ -214,6 +215,8 @@ context("Downstream integration rules") {
     *sentinel = 7.;
     auto const result = quadLik::integrate(downstream::point_rule{3.}, f, mem);
     expect_true(result[0] == 3.);
+    auto const log = quadLik::log_likelihood(downstream::point_rule{3.}, f, mem, 1);
+    expect_true(log[0] == std::log(3.));
     expect_true(*sentinel == 7.);
   }
 }

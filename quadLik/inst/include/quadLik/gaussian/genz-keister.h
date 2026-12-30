@@ -227,4 +227,9 @@ inline void integrate_rule(likelihood_detail::rule_output out, genz_keister rule
 
 } // namespace quadLik::gaussian
 
+namespace quadLik::likelihood_detail {
+template<> inline constexpr bool returns_log_scale<gaussian::genz_keister> = true;
+template<> inline constexpr bool returns_log_scale<gaussian::genz_keister_grid> = true;
+}
+
 #endif

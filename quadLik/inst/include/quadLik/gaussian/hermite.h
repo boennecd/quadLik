@@ -169,4 +169,9 @@ inline void integrate_rule(likelihood_detail::rule_output out, hermite rule,
 
 } // namespace quadLik::gaussian
 
+namespace quadLik::likelihood_detail {
+template<> inline constexpr bool returns_log_scale<gaussian::hermite> = true;
+template<> inline constexpr bool returns_log_scale<gaussian::prepared_hermite> = true;
+}
+
 #endif

@@ -288,8 +288,10 @@ inline void exponentiate(double *out, size_t n, size_t width,
       out[k+j*n] *= out[k];
 }
 
-// Built-in rules can return a common log scale to log_likelihood(). A
-// third-party rule accepting double * still writes ordinary raw integrals.
+// Only rules that support a common log scale receive rule_output.
+// Keep double* for custom rules, including templates that deduce T from T*.
+template<class Rule> inline constexpr bool returns_log_scale = false;
+
 struct rule_output {
   double *values, *log_scale;
   rule_output(double *values, double *log_scale = nullptr)
