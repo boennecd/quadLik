@@ -239,8 +239,8 @@ context("Contributions to a Gaussian integral") {
     } model;
     simple_mem_stack<double> mem;
     arma::mat const S(1, 1, arma::fill::value(3.));
-    gaussian::rescale_problem scaled(S, model);
-    gaussian::adaptive_problem adapted(scaled, mem);
+    gaussian::rescale_problem scaled(S, std::cref(model));
+    gaussian::adaptive_model adapted(std::move(scaled), mem);
     auto check = [&](auto const &rule) {
       auto const expected = integrate(rule, adapted, mem);
       size_t const n = n_points(rule, model.n_vars());
