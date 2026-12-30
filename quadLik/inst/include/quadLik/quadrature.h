@@ -250,6 +250,7 @@ struct factor_copy<false> {
   factor_copy() = default;
   factor_copy(factor_copy const &) = delete;
   factor_copy(factor_copy &&) = default;
+  factor_copy &operator=(factor_copy &&) = default;
 };
 
 template<class T>
@@ -303,9 +304,15 @@ class likelihood_product final : public integrand {
                     simple_mem_stack<double> &mem) const;
 
 public:
-  explicit likelihood_product(Factors... values):
-    likelihood_product(likelihood_outputs::value_gradient, std::forward<Factors>(values)...) {}
-  likelihood_product(likelihood_outputs layout, Factors... values);
+  // Forward straight into storage. Leave copying the product itself to
+  // its copy constructor, including for a product with just one factor.
+  template<class... Args, std::enable_if_t<sizeof...(Args) == sizeof...(Factors) &&
+    (!std::is_same_v<likelihood_product, std::decay_t<Args>> && ...), int> = 0>
+  explicit likelihood_product(Args&&... values):
+    likelihood_product(likelihood_outputs::value_gradient, std::forward<Args>(values)...) {}
+
+  template<class... Args>
+  likelihood_product(likelihood_outputs layout, Args&&... values);
 
   size_t n_vars() const { return v_n_vars; }
   size_t n_out() const { return v_n_out; }
@@ -327,6 +334,12 @@ public:
 
   void post_process(double *res, simple_mem_stack<double> &mem) const;
 };
+
+template<class... Factors>
+likelihood_product(Factors...) -> likelihood_product<Factors...>;
+
+template<class... Factors>
+likelihood_product(likelihood_outputs, Factors...) -> likelihood_product<Factors...>;
 
 } // namespace integrands
 } // namespace quadLik

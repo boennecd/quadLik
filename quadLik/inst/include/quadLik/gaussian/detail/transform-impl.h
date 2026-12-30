@@ -41,11 +41,12 @@ inline void mode_problem::hess(double const *val, double *out){
 }
 
 template<class Model>
+template<class T>
 inline adaptive_model<Model>::adaptive_model
-  (Model inner, simple_mem_stack<double> &mem,
+  (T &&inner, simple_mem_stack<double> &mem,
    double const rel_eps, PSQN::psqn_uint const max_it, double const c1,
    double const c2, double const gr_tol):
-  model(std::forward<Model>(inner)) {
+  model(std::forward<T>(inner)) {
     // attempt to find the mode
     mode_problem my_mode_problem(problem(), mem);
     mu.zeros(n_vars());
@@ -196,25 +197,28 @@ inline double rescale_problem<Model>::log_ratio(double const *x, size_t stride, 
 }
 
 template<class Model>
-inline rescale_problem<Model>::rescale_problem(arma::mat const &S, Model inner):
-  model(std::forward<Model>(inner)),
+template<class T>
+inline rescale_problem<Model>::rescale_problem(arma::mat const &S, T &&inner):
+  model(std::forward<T>(inner)),
   Sigma_chol(arma::chol(detail::checked_covariance(S, inner_problem().n_vars()))),
   width(inner_problem().n_out()) {
   if(!width) throw std::invalid_argument("The conditional model has no output");
 }
 
 template<class Model>
-inline rescale_problem<Model>::rescale_problem(arma::mat const &S, Model inner,
+template<class T>
+inline rescale_problem<Model>::rescale_problem(arma::mat const &S, T &&inner,
                                         likelihood_outputs layout):
-  rescale_problem(S, std::forward<Model>(inner)) {
+  rescale_problem(S, std::forward<T>(inner)) {
   set_layout(layout);
   if(second) prepare_scores(S, S);
 }
 
 template<class Model>
-inline rescale_problem<Model>::rescale_problem(arma::mat const &S, Model inner,
+template<class T>
+inline rescale_problem<Model>::rescale_problem(arma::mat const &S, T &&inner,
                                         likelihood_outputs layout, arma::mat const &reference):
-  rescale_problem(reference, std::forward<Model>(inner)) {
+  rescale_problem(reference, std::forward<T>(inner)) {
   set_layout(layout);
   prepare_scores(S, reference);
 }
@@ -422,9 +426,10 @@ inline void rescale_problem<Model>::post_process(double *res, simple_mem_stack<d
 }
 
 template<bool comp_grad, class Model>
+template<class T>
 rescale_shift_problem<comp_grad, Model>::rescale_shift_problem
-  (arma::mat const &Sigma, arma::vec const &m, Model inner):
-  m{m}, Sigma_chol{arma::chol(Sigma)}, model(std::forward<Model>(inner)) {
+  (arma::mat const &Sigma, arma::vec const &m, T &&inner):
+  m{m}, Sigma_chol{arma::chol(Sigma)}, model(std::forward<T>(inner)) {
     if(n_out_inner < 1)
       throw std::invalid_argument("n_out_inner < 1");
     if(inner_problem().n_vars() != n_vars())

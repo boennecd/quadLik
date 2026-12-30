@@ -23,7 +23,7 @@ public:
     owned(std::make_unique<std::decay_t<T>>(std::forward<T>(value))) {}
 
   template<class T>
-  any_integrand(std::reference_wrapper<T> value): borrowed(&value.get()) {}
+  any_integrand(std::reference_wrapper<T> value): borrowed(std::addressof(value.get())) {}
 
   operator integrand const &() const { return owned ? *owned : *borrowed; }
 };
@@ -95,8 +95,9 @@ class adaptive_model final : public integrand {
 public:
   using mode_problem = gaussian::mode_problem;
 
+  template<class T>
   adaptive_model
-    (Model problem, simple_mem_stack<double> &mem,
+    (T &&problem, simple_mem_stack<double> &mem,
      double const rel_eps = 1e-6, PSQN::psqn_uint const max_it = 1000L,
      double const c1 = .0001, double const c2 = .9, double const gr_tol = -1);
 
@@ -115,6 +116,9 @@ public:
 
   void post_process(double *res, simple_mem_stack<double> &mem) const override;
 };
+
+template<class Model, class... Options>
+adaptive_model(Model, simple_mem_stack<double> &, Options...) -> adaptive_model<Model>;
 
 /// Use adaptive_model for inline storage. This type also preserves
 /// adaptive_problem::mode_problem for callers that run their own optimizer.
@@ -158,9 +162,12 @@ class rescale_problem final : public integrand {
                  double *, size_t) const;
 
 public:
-  rescale_problem(arma::mat const &Sigma, Model inner);
-  rescale_problem(arma::mat const &Sigma, Model inner, likelihood_outputs layout);
-  rescale_problem(arma::mat const &Sigma, Model inner, likelihood_outputs layout,
+  template<class T>
+  rescale_problem(arma::mat const &Sigma, T &&inner);
+  template<class T>
+  rescale_problem(arma::mat const &Sigma, T &&inner, likelihood_outputs layout);
+  template<class T>
+  rescale_problem(arma::mat const &Sigma, T &&inner, likelihood_outputs layout,
                   arma::mat const &reference);
 
   size_t n_vars() const override { return Sigma_chol.n_cols; }
@@ -183,6 +190,9 @@ public:
   void log_integrand_hess(double const *, double *, simple_mem_stack<double> &) const override;
   void post_process(double *, simple_mem_stack<double> &) const override;
 };
+
+template<class Model, class... Options>
+rescale_problem(arma::mat const &, Model, Options...) -> rescale_problem<Model>;
 
 /**
  * With comp_grad, append the mean gradient, then unique covariance
@@ -215,9 +225,8 @@ class rescale_shift_problem final : public integrand  {
                  double *, size_t) const;
 
 public:
-  rescale_shift_problem
-    (arma::mat const &Sigma, arma::vec const &m,
-     Model inner);
+  template<class T>
+  rescale_shift_problem(arma::mat const &Sigma, arma::vec const &m, T &&inner);
 
   size_t n_vars() const override { return v_n_vars; }
   size_t n_out() const override { return v_n_out; }
@@ -245,6 +254,10 @@ public:
 
   void post_process(double *res, simple_mem_stack<double> &mem) const override;
 };
+
+template<class Model>
+rescale_shift_problem(arma::mat const &, arma::vec const &, Model)
+  -> rescale_shift_problem<false, Model>;
 
 } // namespace quadLik::gaussian
 

@@ -171,6 +171,7 @@ context("Joint likelihood derivatives") {
     arma::mat S(1, 1, arma::fill::ones);
     auto verify = [&](auto factors) {
       auto product = integrands::likelihood_product(full, std::move(factors));
+      static_assert(std::is_move_assignable_v<decltype(product)>);
       rescale_problem model(S, std::move(product), full);
       static_assert(!std::is_copy_constructible_v<decltype(model)>);
       std::vector<decltype(model)> models;
@@ -240,6 +241,32 @@ context("Joint likelihood derivatives") {
     arma::uvec invalid{0, 3};
     CATCH_REQUIRE_THROWS_AS(mixed_mult_logit_term<>(std::cref(eta), std::cref(invalid)),
                             std::invalid_argument);
+  }
+
+  test_that("named copy-only factors go straight into their owners") {
+    struct copy_only final : exponential {
+      using exponential::exponential;
+      copy_only(copy_only const &) = default;
+      copy_only(copy_only &&) = delete;
+      void operator&() const = delete;
+    };
+    simple_mem_stack<double> mem;
+    arma::mat S(1, 1, arma::fill::ones);
+    copy_only factor({.2}, false);
+    integrands::likelihood_product product(factor, factor);
+    integrands::likelihood_product copied(product);
+    rescale_problem scaled(S, factor, gradient);
+    rescale_shift_problem<false, copy_only> shifted(S, arma::vec{0.}, factor);
+    adaptive_model adapted(factor, mem);
+    factor.b[0] = .3;
+    adaptive_problem borrowed(std::cref(factor), mem);
+    auto value = [&](integrand const &problem) {
+      return integrate(hermite{12}, problem, mem)[0];
+    };
+    expect_true(std::abs(value(copied) - std::exp(.08)) < 1e-13);
+    for(auto model : std::array<integrand const *,3>{&scaled, &shifted, &adapted})
+      expect_true(std::abs(value(*model) - std::exp(.02)) < 1e-13);
+    expect_true(std::abs(value(borrowed) - std::exp(.045)) < 1e-13);
   }
 
   test_that("copies retain values and explicit references follow their factors") {
