@@ -4,6 +4,7 @@
 
 #include "../quadrature.h"
 #include <armadillo>
+#include <type_traits>
 
 namespace quadLik::detail {
 
@@ -15,19 +16,31 @@ class batch_accumulator {
   size_t const width;
   double shift = -std::numeric_limits<double>::infinity();
 
+  static void restore_scale(double *res, size_t n, double shift) {
+    // Raw integrals can be representable even when exp(shift) is not.
+    double const factor = std::exp(shift);
+    for(size_t j = 0; j < n; ++j)
+      if(std::isnormal(factor)) res[j] *= factor;
+      else if(res[j] != 0.)
+        res[j] = std::copysign(std::exp(std::log(std::abs(res[j])) + shift), res[j]);
+  }
+
 public:
   batch_accumulator(likelihood_detail::rule_output result, integrand const &problem)
     : result(result), problem(problem), width(problem.n_out()) {
     std::fill_n(result.values, width, 0.);
   }
 
+  template<class Writer = std::nullptr_t>
   void add(double *out, size_t n, double const *points, double const *weights,
-           simple_mem_stack<double> &mem) {
+           simple_mem_stack<double> &mem, Writer writer = nullptr) {
     auto const layout = problem.log_layout();
     {
       simple_mem_stack<double>::scope callback(mem);
-      if(layout) problem.eval_log(points, n, out, mem);
-      else problem.eval(points, n, out, mem);
+      if constexpr(std::is_same_v<Writer, std::nullptr_t>)
+        problem.eval_batch(points, n, out, mem);
+      else
+        writer->eval_batch(points, n, out, mem);
     }
 
     if(layout) {
@@ -38,7 +51,14 @@ public:
           throw std::domain_error("Invalid conditional log likelihood");
         maximum = std::max(maximum, out[k]);
       }
-      if(!std::isfinite(maximum)) return; // No nonzero contribution yet.
+      if(!std::isfinite(maximum)) {
+        // A zero batch still occupies rows in the saved point matrix.
+        if constexpr(!std::is_same_v<Writer, std::nullptr_t>) {
+          std::fill_n(out, n*width, 0.);
+          writer->record(n, out, weights);
+        }
+        return;
+      }
       if(maximum > shift) {
         if(std::isfinite(shift)) {
           double const factor = std::exp(shift - maximum);
@@ -47,6 +67,12 @@ public:
         shift = maximum;
       }
       likelihood_detail::exponentiate(out, n, width, *layout, shift);
+    }
+
+    if constexpr(!std::is_same_v<Writer, std::nullptr_t>) {
+      // Save raw contributions now, even if a later batch raises the shift.
+      auto values = writer->record(n, out, weights);
+      if(layout) restore_scale(values, n, shift);
     }
 
     constexpr char trans = 'T';
@@ -65,12 +91,7 @@ public:
       *result.log_scale = shift;
       return;
     }
-    // Raw integrals can be representable even when exp(shift) is not.
-    double const factor = std::exp(shift);
-    for(size_t j = 0; j < width; ++j)
-      if(std::isnormal(factor)) res[j] *= factor;
-      else if(res[j] != 0.)
-        res[j] = std::copysign(std::exp(std::log(std::abs(res[j])) + shift), res[j]);
+    restore_scale(res, width, shift);
   }
 };
 

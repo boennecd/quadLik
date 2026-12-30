@@ -66,6 +66,70 @@ struct normal_kernel final : arma_integrand {
 }
 
 context("Joint likelihood derivatives") {
+  test_that("the constructor selects the callback independently of the result scale") {
+    struct both final : integrand {
+      mutable bool raw_called = false, log_called = false;
+      explicit both(std::optional<likelihood_outputs> layout) : integrand(layout) {}
+      size_t n_vars() const override { return 1; }
+      size_t n_out() const override { return 1; }
+      void eval(double const *, size_t n, double *out, simple_mem_stack<double> &) const override {
+        raw_called = true;
+        std::fill_n(out, n, 2.);
+      }
+      void eval_log(double const *, size_t n, double *out, simple_mem_stack<double> &) const override {
+        log_called = true;
+        std::fill_n(out, n, std::log(2.));
+      }
+    };
+    simple_mem_stack<double> mem;
+    for(bool use_log : {false, true}) {
+      both term(use_log ? std::optional{gradient} : std::nullopt);
+      expect_true(std::abs(integrate(hermite{3}, term, mem)[0] - 2.) < 1e-14);
+      expect_true(std::abs(log_likelihood(hermite{3}, term, mem, 1)[0] - std::log(2.)) < 1e-14);
+      expect_true(term.log_called == use_log);
+      expect_true(term.raw_called != use_log);
+    }
+  }
+
+  test_that("saved log batches give raw masses and scores at transformed points") {
+    simple_mem_stack<double> mem;
+    arma::mat S{{.8, .2}, {.2, .5}};
+    arma::vec m{.3, -.1};
+    exponential term({.7, -.4});
+    rescale_problem scaled(S, term, full);
+    adaptive_problem adapted(scaled, mem);
+    rescale_shift_problem<> shifted(S, m, term);
+    auto check = [&](auto rule, integrand const &problem) {
+      auto value = integrate_with_contributions(rule, problem, mem, 0, 5);
+      auto score = integrate_with_contributions(rule, problem, mem, 1, 5);
+      auto raw = integrate(rule, problem, mem, 5);
+      expect_true(arma::abs(value.sums - arma::vec(raw)).max() < 1e-14);
+      expect_true(std::abs(arma::accu(value.mass) - raw[0]) < 1e-12);
+      expect_true(std::abs(arma::accu(score.mass) - raw[1]) < 1e-12);
+      // The first log score is the first coordinate in the original model.
+      expect_true(arma::abs(score.mass - value.points.col(0) % value.mass).max() < 1e-12);
+    };
+    check(hermite{7}, shifted);
+    check(genz_keister_cached{7}, scaled);
+    check(genz_keister{7}, adapted);
+  }
+
+  test_that("an initial zero batch keeps its saved coordinates and mass") {
+    struct zero_at_origin final : arma_integrand {
+      zero_at_origin() : arma_integrand(gradient) {}
+      size_t n_vars() const override { return 1; }
+      size_t n_out() const override { return 1; }
+      arma::mat eval_log(arma::mat const &x, simple_mem_stack<double> &) const override {
+        return arma::log(arma::square(x));
+      }
+    };
+    simple_mem_stack<double> mem;
+    auto saved = integrate_with_contributions(genz_keister{2}, zero_at_origin{}, mem, 0, 1);
+    expect_true(saved.points[0] == 0.);
+    expect_true(saved.mass[0] == 0.);
+    expect_true(std::abs(arma::accu(saved.mass) - 1.) < 1e-12);
+  }
+
   test_that("products and covariance give every block in parameter order") {
     simple_mem_stack<double> mem;
     arma::mat S{{.8, .2}, {.2, .5}};

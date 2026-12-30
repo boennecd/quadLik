@@ -86,7 +86,8 @@ namespace detail {
 inline void adaptive_batch(integrand const &problem, arma::vec const &mu,
                            arma::mat const &C, double log_jacobian,
                            double const *points, size_t n, double *out,
-                           simple_mem_stack<double> &mem) {
+                           simple_mem_stack<double> &mem,
+                           double *saved = nullptr, size_t stride = 0) {
   simple_mem_stack<double>::scope scratch(mem);
   size_t const d = problem.n_vars(), width = problem.n_out();
   auto u = mem.get(n*d);
@@ -103,8 +104,7 @@ inline void adaptive_batch(integrand const &problem, arma::vec const &mu,
   bool const log = problem.log_layout().has_value();
   {
     simple_mem_stack<double>::scope callback(mem);
-    if(log) problem.eval_log(u, n, out, mem);
-    else problem.eval(u, n, out, mem);
+    problem.eval_batch(u, n, out, mem, saved, stride);
   }
   for(size_t i = 0; i < n; ++i) {
     double delta = log_jacobian;
@@ -128,6 +128,12 @@ inline void adaptive_problem::eval(double const *x, size_t n, double *out,
 inline void adaptive_problem::eval_log(double const *x, size_t n, double *out,
                                        simple_mem_stack<double> &mem) const {
   detail::adaptive_batch(problem, mu, C, log_jacobian, x, n, out, mem);
+}
+
+inline void adaptive_problem::eval_with_points(double const *x, size_t n, double *out,
+                                               simple_mem_stack<double> &mem,
+                                               double *saved, size_t stride) const {
+  detail::adaptive_batch(problem, mu, C, log_jacobian, x, n, out, mem, saved, stride);
 }
 
 inline void adaptive_problem::post_process
@@ -234,17 +240,17 @@ inline void rescale_problem::prepare_scores(arma::mat const &S, arma::mat const 
 inline void rescale_problem::eval(double const *x, size_t n, double *out,
     simple_mem_stack<double> &mem) const {
   if(log_layout()) return integrand::eval(x, n, out, mem);
-  evaluate(x, n, out, mem);
+  eval_with_points(x, n, out, mem, nullptr, 0);
 }
 
 inline void rescale_problem::eval_log(double const *x, size_t n, double *out,
     simple_mem_stack<double> &mem) const {
-  evaluate(x, n, out, mem);
+  eval_with_points(x, n, out, mem, nullptr, 0);
 }
 
-inline void rescale_problem::evaluate
+inline void rescale_problem::eval_with_points
   (double const *points, size_t const n_points, double * __restrict__ outs,
-   simple_mem_stack<double> &mem) const {
+   simple_mem_stack<double> &mem, double *saved, size_t stride) const {
   simple_mem_stack<double>::scope scratch(mem);
   double * const __restrict__ us{mem.get(n_points * n_vars())};
 
@@ -262,8 +268,7 @@ inline void rescale_problem::evaluate
 
   {
     simple_mem_stack<double>::scope callback_memory(mem);
-    if(log_layout()) inner_problem.eval_log(us, n_points, outs, mem);
-    else inner_problem.eval(us, n_points, outs, mem);
+    inner_problem.eval_batch(us, n_points, outs, mem, saved, stride);
   }
   if(!d) return;
   if(log_layout()) {
@@ -433,19 +438,19 @@ template<bool comp_grad>
 void rescale_shift_problem<comp_grad>::eval(double const *x, size_t n, double *out,
     simple_mem_stack<double> &mem) const {
   if(log_layout()) return integrand::eval(x, n, out, mem);
-  evaluate(x, n, out, mem);
+  eval_with_points(x, n, out, mem, nullptr, 0);
 }
 
 template<bool comp_grad>
 void rescale_shift_problem<comp_grad>::eval_log(double const *x, size_t n, double *out,
     simple_mem_stack<double> &mem) const {
-  evaluate(x, n, out, mem);
+  eval_with_points(x, n, out, mem, nullptr, 0);
 }
 
 template<bool comp_grad>
-void rescale_shift_problem<comp_grad>::evaluate
+void rescale_shift_problem<comp_grad>::eval_with_points
   (double const *points, size_t const n_points, double * __restrict__ outs,
-   simple_mem_stack<double> &mem) const {
+   simple_mem_stack<double> &mem, double *saved, size_t stride) const {
   simple_mem_stack<double>::scope scratch(mem);
   double * const __restrict__ us{mem.get(n_points * n_vars())};
 
@@ -467,8 +472,7 @@ void rescale_shift_problem<comp_grad>::evaluate
 
   {
     simple_mem_stack<double>::scope callback_memory(mem);
-    if(log_layout()) inner_problem.eval_log(us, n_points, outs, mem);
-    else inner_problem.eval(us, n_points, outs, mem);
+    inner_problem.eval_batch(us, n_points, outs, mem, saved, stride);
   }
 
   if constexpr(comp_grad){

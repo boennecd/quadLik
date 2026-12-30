@@ -4,6 +4,7 @@
 
 #include "simple-mem-stack.h"
 #include <utility>
+#include <functional>
 #include <algorithm>
 #include <cmath>
 #include <numeric>
@@ -86,7 +87,130 @@ public:
     (double *res, simple_mem_stack<double> &mem) const { }
 
   virtual ~integrand() = default;
+
+  /// Evaluate on the scale selected by the constructor, optionally saving points.
+  void eval_batch(double const *points, size_t n, double *out, simple_mem_stack<double> &mem,
+                  double *saved = nullptr, size_t stride = 0) const {
+    if(saved) eval_with_points(points, n, out, mem, saved, stride);
+    else if(log_outputs) eval_log(points, n, out, mem);
+    else eval(points, n, out, mem);
+  }
+
+  /// Evaluate on the selected scale and copy the model coordinates to a column-major
+  /// buffer with leading dimension stride. Coordinate transformations must
+  /// preserve n_vars() and forward the transformed points to the inner model.
+  virtual void eval_with_points(double const *points, size_t n, double *out,
+                                simple_mem_stack<double> &mem,
+                                double *saved, size_t stride) const {
+    size_t const dim = n_vars();
+    for(size_t j = 0; j < dim; ++j)
+      std::copy_n(points + j*n, n, saved + j*stride);
+    eval_batch(points, n, out, mem);
+  }
 };
+
+/// Number of rows to allocate for save_contributions(). A rule supplies
+/// rule_point_count(rule, dimension) in its own namespace.
+template<class Rule>
+inline size_t n_points(Rule const &rule, size_t dimension) {
+  if(!dimension)
+    throw std::invalid_argument("Supply a positive dimension");
+  size_t const n = rule_point_count(rule, dimension);
+  if(!n || n > std::vector<double>().max_size() / dimension)
+    throw std::length_error("The point matrix exceeds supported dimensions");
+  return n;
+}
+
+/// Save the model points and the signed contributions to one zero-based
+/// output column before post_process(). For N = n_points(rule, dimension),
+/// supply N * dimension doubles in column-major order and N contributions.
+/// Keep both buffers disjoint from each other, the inputs and the result.
+struct save_contributions {
+  size_t column;
+  double *points;
+  size_t points_size;
+  double *values;
+  size_t values_size;
+
+  save_contributions(size_t column, double *points, size_t points_size,
+                     double *values, size_t values_size)
+    : column(column), points(points), points_size(points_size),
+      values(values), values_size(values_size) {}
+
+  save_contributions(size_t column, std::vector<double> &points, std::vector<double> &values)
+    : save_contributions(column, points.data(), points.size(), values.data(), values.size()) {}
+};
+
+namespace detail { class batch_accumulator; }
+
+/// A custom rule can accept a contribution_writer& after the workspace.
+/// Use eval() in place of problem.eval() with the weights for these rows.
+/// Accumulate the outputs and call post_process() as for ordinary integration.
+class contribution_writer {
+  integrand const &problem;
+  save_contributions const save;
+  size_t const rows;
+  size_t offset = 0;
+
+public:
+  contribution_writer(integrand const &problem, size_t rows, save_contributions save, double *out)
+    : problem(problem), save(save), rows(rows) {
+    if(save.column >= problem.n_out())
+      throw std::invalid_argument("Invalid contribution column");
+    if(!out || !rows || !save.points || !save.values || save.values_size < rows ||
+       save.points_size / rows < problem.n_vars())
+      throw std::invalid_argument("Supply space for the result, points and contributions");
+    auto overlap = [](double *x, size_t nx, double *y, size_t ny) {
+      std::less<double *> before;
+      return before(x, y + ny) && before(y, x + nx);
+    };
+    size_t const coordinates = rows * problem.n_vars();
+    if(overlap(save.points, coordinates, save.values, rows) ||
+       overlap(out, problem.n_out(), save.points, coordinates) ||
+       overlap(out, problem.n_out(), save.values, rows))
+      throw std::invalid_argument("Output buffers overlap");
+  }
+
+  void eval(double const *points, size_t n, double *out,
+            simple_mem_stack<double> &mem, double const *weights);
+
+private:
+  friend class detail::batch_accumulator;
+
+  void eval_batch(double const *points, size_t n, double *out,
+                  simple_mem_stack<double> &mem) {
+    if(n > rows - offset)
+      throw std::length_error("Rule supplied too many points");
+    problem.eval_with_points(points, n, out, mem, save.points + offset, rows);
+  }
+
+  double *record(size_t n, double const *out, double const *weights) {
+    auto const column = out + save.column * n;
+    auto values = save.values + offset;
+    for(size_t i = 0; i < n; ++i)
+      values[i] = weights[i] * column[i];
+    offset += n;
+    return values;
+  }
+
+public:
+  void finish() const {
+    if(offset != rows)
+      throw std::length_error("Rule supplied too few points");
+  }
+};
+
+/// Opt in to saving contributions. Ordinary calls need no point count,
+/// storage checks or writes. Integration still produces the processed sums.
+template<class Rule, class... Options>
+inline void integrate(double *out, Rule const &rule, integrand const &problem,
+                      simple_mem_stack<double> &workspace, save_contributions save,
+                      Options&&... options) {
+  simple_mem_stack<double>::scope rule_memory(workspace);
+  contribution_writer writer(problem, n_points(rule, problem.n_vars()), save, out);
+  integrate_rule(out, rule, problem, workspace, writer, std::forward<Options>(options)...);
+  writer.finish();
+}
 
 /// A rule defines integrate_rule(out, rule, problem, workspace, ...) in its
 /// own namespace. It writes one value per output and calls post_process().
@@ -205,6 +329,14 @@ struct rule_output {
 };
 } // namespace likelihood_detail
 
+inline void contribution_writer::eval(double const *points, size_t n, double *out,
+                                      simple_mem_stack<double> &mem, double const *weights) {
+  eval_batch(points, n, out, mem);
+  if(auto layout = problem.log_layout())
+    likelihood_detail::exponentiate(out, n, problem.n_out(), *layout);
+  record(n, out, weights);
+}
+
 inline void integrand::eval(double const *points, size_t n, double *out,
                             simple_mem_stack<double> &mem) const {
   if(!log_outputs) throw std::logic_error("Supply eval() or select a log likelihood layout");
@@ -237,15 +369,15 @@ public:
   void post_process(double *, simple_mem_stack<double> &) const override;
 
   double log_integrand
-    (double const *point, simple_mem_stack<double> &mem) const;
+    (double const *point, simple_mem_stack<double> &mem) const override;
 
   double log_integrand_grad
     (double const *point, double * __restrict__ grad,
-     simple_mem_stack<double> &mem) const;
+     simple_mem_stack<double> &mem) const override;
 
   void log_integrand_hess
     (double const *point, double *hess,
-     simple_mem_stack<double> &mem) const;
+     simple_mem_stack<double> &mem) const override;
 };
 
 } // namespace integrands

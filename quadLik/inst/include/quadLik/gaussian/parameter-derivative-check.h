@@ -100,11 +100,7 @@ derivative_check_result check_parameter_derivatives(
     check_outputs([&](integrand const &p){
       simple_mem_stack<double>::scope scratch(mem);
       std::vector<double> out(size, std::numeric_limits<double>::quiet_NaN());
-      auto const *point = random_effect_points[j].data();
-      if(p.log_layout())
-        p.eval_log(point, 1, out.data(), mem);
-      else
-        p.eval(point, 1, out.data(), mem);
+      p.eval_batch(random_effect_points[j].data(), 1, out.data(), mem);
       return out;
     }, derivative_check_reference::parameter_integrand, j);
   }
