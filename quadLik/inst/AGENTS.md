@@ -251,10 +251,10 @@ auto make_model(const arma::mat &S) {
 }
 ```
 
-Replace `likelihood_product({&a, &b}, layout)` with
-`likelihood_product(layout, a, b)`. Omit the layout for gradients alone.
-For a runtime count, pass a vector of concrete factors. For different
-types, move a vector of `std::unique_ptr<quadLik::integrand>` into the product.
+For gradients alone, you can omit the layout in `likelihood_product(a, b)`.
+If the number of factors depends on the data, pass a vector of values.
+For different factor types, move a vector of
+`std::unique_ptr<quadLik::integrand>` into the product.
 
 Use `std::cref(model)` to borrow a live object, including a
 `const quadLik::integrand &` parameter. Keep its address and dimensions

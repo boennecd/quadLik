@@ -510,7 +510,7 @@ checks
 timing[["elapsed"]]
 ```
 
-    ## [1] 2.455
+    ## [1] 2.361
 
 Each row shows the results for one coefficient vector. The last number
 gives the elapsed time in seconds for all six checks. If a check fails,
@@ -749,11 +749,11 @@ data.frame(rule = c("Tensor", "Genz–Keister"), order_or_level = c(order, level
 ```
 
     ##           rule order_or_level points max_gradient_error median_us
-    ## 1       Tensor              6   7776       9.992947e-08  2614.653
-    ## 2 Genz–Keister              7   2033       4.850810e-08   677.767
+    ## 1       Tensor              6   7776       9.992947e-08  2176.503
+    ## 2 Genz–Keister              7   2033       4.850810e-08   668.984
 
 Both rules meet the gradient target. Genz–Keister visits 2,033 points
-per call and tensor visits 7,776. At this accuracy, Genz–Keister was 3.9
+per call and tensor visits 7,776. At this accuracy, Genz–Keister was 3.3
 times as fast in this run. The [five-model
 benchmark](quadLik/benchmark/README.md) also compares other orders and
 includes grid construction.
@@ -1093,26 +1093,22 @@ For signed functions or exact zeros with undefined log derivatives, use
 ordinary `eval()` for the whole integrand. Both `quadLik::eval()` and
 `quadLik::integrate()` return raw values for either interface.
 
-### Migrate pointer-based calls
+### Model ownership
 
-Replace `likelihood_product({&a, &b}, layout)` with
-`likelihood_product(layout, a, b)`. Omit the layout for the default
-gradient output. Use `auto` for a factory return type. C++17 deduces the
-types of `likelihood_product` and `rescale_problem` from their
-arguments.
+Products and Gaussian wrappers own their models by default. They copy
+named objects. Pass a temporary or use `std::move(model)` to transfer
+ownership. Use `auto` for the return type of a factory.
 
-Products and Gaussian wrappers copy named models. Pass a temporary or
-use `std::move` to transfer a model, including a move-only model. A
-fixed product stores the factors and their parameter counts inline. If
-the count depends on the data, pass a vector of concrete values. For
-different factor types, move a vector of
-`std::unique_ptr<quadLik::integrand>` into the product.
+For a fixed number of factors, use `likelihood_product(layout, a, b)`.
+The product stores the factors and their parameter counts inline. Omit
+`layout` for gradients alone. If the number of factors depends on the
+data, pass a vector of values. For different factor types, move a vector
+of `std::unique_ptr<quadLik::integrand>` into the product.
 
-Use `adaptive_model(std::move(model), workspace)` for inline storage.
-The constructor uses the workspace only during adaptation. The
-compatibility type `adaptive_problem` uses one allocation for the whole
-owned model. It retains `adaptive_problem::mode_problem` for custom mode
-searches. The mode search borrows the model and workspace.
+`adaptive_model` uses the workspace to find the mode during
+construction. It keeps no reference to that workspace. For a custom mode
+search, `quadLik::gaussian::mode_problem` borrows the model and
+workspace for the duration of the search.
 
 To borrow a model, pass `std::cref(model)`. Use this form when your
 function receives only a `const quadLik::integrand &`. Keep the model

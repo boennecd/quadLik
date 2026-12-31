@@ -102,7 +102,7 @@ context("Joint likelihood derivatives") {
     arma::mat S{{.8, .2}, {.2, .5}};
     exponential term({.7, -.4});
     rescale_problem scaled(S, term, full);
-    adaptive_problem adapted(scaled, mem);
+    adaptive_model adapted(scaled, mem);
     auto check = [&](auto rule, integrand const &problem) {
       auto value = integrate_with_contributions(rule, problem, mem, 0, 5);
       auto score = integrate_with_contributions(rule, problem, mem, 1, 5);
@@ -205,7 +205,7 @@ context("Joint likelihood derivatives") {
 
     auto adapt = [] {
       simple_mem_stack<double> local;
-      return adaptive_problem(move_only({.3}), local);
+      return adaptive_model(move_only({.3}), local);
     };
     auto adapted = adapt();
     auto moved = std::move(adapted);
@@ -215,7 +215,7 @@ context("Joint likelihood derivatives") {
       exponential term{arma::vec{.3}};
       operator integrand const &() const { return term; }
     };
-    using mode = adaptive_problem::mode_problem;
+    using mode = mode_problem;
     using workspace = simple_mem_stack<double> &;
     static_assert(!std::is_constructible_v<mode, exponential&&, workspace>);
     static_assert(!std::is_constructible_v<mode, holder&&, workspace>);
@@ -322,7 +322,7 @@ context("Joint likelihood derivatives") {
     rescale_problem scaled(S, factor, gradient);
     adaptive_model adapted(factor, mem);
     factor.b[0] = .3;
-    adaptive_problem borrowed(std::cref(factor), mem);
+    adaptive_model borrowed(std::cref(factor), mem);
     auto value = [&](integrand const &problem) {
       return integrate(hermite{12}, problem, mem)[0];
     };
@@ -637,7 +637,7 @@ context("Joint likelihood derivatives") {
     }
     // Exercise the fitted transform as well. E[exp(a U)] = exp(a^2/2).
     exponential f({40.});
-    adaptive_problem adapted(f, mem);
+    adaptive_model adapted(f, mem);
     auto result = log_likelihood(hermite{3}, adapted, mem, 1);
     expect_true(std::abs(result[0]-800.) < 1e-12);
     expect_true(std::abs(result[1]-40.) < 1e-12);
@@ -730,8 +730,8 @@ context("Joint likelihood derivatives") {
     verify(product, hermite{12});
     verify(product, genz_keister_cached{10});
     // A lost log layout would exponentiate the survival term too early.
-    adaptive_problem erased(product, mem);
-    verify(erased, hermite{12});
+    adaptive_model copied(product, mem);
+    verify(copied, hermite{12});
     rescale_problem scaled(arma::eye<arma::mat>(2,2), std::move(product));
     adaptive_model adapted(std::move(scaled), mem);
     verify(adapted, hermite{12});

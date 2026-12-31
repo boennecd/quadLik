@@ -10,25 +10,6 @@
 
 namespace quadLik::gaussian {
 
-namespace detail {
-// Keep a concrete wrapper type available when the inner type is unknown.
-// A move transfers the one allocation for the whole model. An explicit
-// reference wrapper needs no allocation.
-class any_integrand {
-  std::unique_ptr<integrand> owned;
-  integrand const *borrowed = nullptr;
-public:
-  template<class T, std::enable_if_t<std::is_base_of_v<integrand, std::decay_t<T>>, int> = 0>
-  any_integrand(T &&value):
-    owned(std::make_unique<std::decay_t<T>>(std::forward<T>(value))) {}
-
-  template<class T>
-  any_integrand(std::reference_wrapper<T> value): borrowed(std::addressof(value.get())) {}
-
-  operator integrand const &() const { return owned ? *owned : *borrowed; }
-};
-} // namespace detail
-
 /// The mode search borrows the model and workspace for its duration.
 class mode_problem final : public PSQN::problem {
   integrand const &problem;
@@ -92,8 +73,6 @@ class adaptive_model final : public integrand {
                  double *, size_t) const;
 
 public:
-  using mode_problem = gaussian::mode_problem;
-
   template<class T>
   adaptive_model
     (T &&problem, simple_mem_stack<double> &mem,
@@ -124,10 +103,6 @@ public:
 
 template<class Model, class... Options>
 adaptive_model(Model, simple_mem_stack<double> &, Options...) -> adaptive_model<Model>;
-
-/// Use adaptive_model for inline storage. This type also preserves
-/// adaptive_problem::mode_problem for callers that run their own optimizer.
-using adaptive_problem = adaptive_model<detail::any_integrand>;
 
 /**
  * Evaluate a conditional model under N(0, Sigma). The two-argument

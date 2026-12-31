@@ -118,7 +118,7 @@ context("expected_survival_term works as expected") {
     {
       expected_survival_term<false> surv_term(etas, ws, M);
       gaussian::rescale_problem prob(V, surv_term);
-      gaussian::adaptive_problem prob_adap(prob, mem);
+      gaussian::adaptive_model prob_adap(prob, mem);
 
       auto res = integrate(dat, prob, mem);
       expect_true(res.size() == 1);
@@ -127,7 +127,7 @@ context("expected_survival_term works as expected") {
 
     expected_survival_term<true> surv_term(etas, ws, M);
     gaussian::rescale_problem prob(V, surv_term, quadLik::likelihood_outputs::value_gradient);
-    gaussian::adaptive_problem prob_adap(prob, mem);
+    gaussian::adaptive_model prob_adap(prob, mem);
 
     auto res = integrate(dat, prob_adap, mem);
 

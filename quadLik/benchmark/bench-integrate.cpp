@@ -27,7 +27,7 @@ Rcpp::List time_integrate(int d, bool sparse, bool adapt) {
     std::vector<double> out(model.n_out());
     auto run = [&] {
       if(adapt) {
-        gaussian::adaptive_problem adapted(std::cref(model), mem);
+        gaussian::adaptive_model adapted(std::cref(model), mem);
         integrate(out.data(), rule, adapted, mem);
       } else
         integrate(out.data(), rule, model, mem);

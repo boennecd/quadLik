@@ -104,7 +104,7 @@ context("Gauss-Hermite quadrature agrees with direct Monte Carlo") {
     quadLik::expected_survival_term<false> const integrand(eta, weights, design);
     quadLik::gaussian::rescale_problem const problem(covariance, integrand);
     quadLik::simple_mem_stack<double> mem;
-    quadLik::gaussian::adaptive_problem const adaptive(problem, mem);
+    quadLik::gaussian::adaptive_model const adaptive(problem, mem);
     check_expectation(problem, reference, mem);
     check_expectation(adaptive, reference, mem);
 
@@ -133,7 +133,7 @@ context("Gauss-Hermite quadrature agrees with direct Monte Carlo") {
     quadLik::mixed_mult_logit_term<false> const integrand(eta, categories);
     quadLik::gaussian::rescale_problem const problem(covariance, integrand);
     quadLik::simple_mem_stack<double> mem;
-    quadLik::gaussian::adaptive_problem const adaptive(problem, mem);
+    quadLik::gaussian::adaptive_model const adaptive(problem, mem);
     check_expectation(problem, reference, mem);
     check_expectation(adaptive, reference, mem);
   }
@@ -578,7 +578,8 @@ context("Nested Genz-Keister quadrature") {
     simple_mem_stack<double> mem;
     gaussian::rescale_problem joint(covariance, combined);
     gaussian::rescale_problem marginal(covariance, weibull);
-    gaussian::adaptive_problem adapted_joint(joint, mem), adapted_marginal(marginal, mem);
+    gaussian::adaptive_model adapted_joint(joint, mem);
+    gaussian::adaptive_model adapted_marginal(marginal, mem);
     check_expectation(joint, reference, mem);
     check_expectation(adapted_joint, reference, mem);
     auto const density = normal_expectation(cluster);

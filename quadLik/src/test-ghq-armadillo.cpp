@@ -154,7 +154,7 @@ context("Armadillo quadrature interface") {
   test_that("adaptive quadrature uses the Armadillo derivative callbacks") {
     gaussian_problem problem;
     simple_mem_stack<double> mem;
-    gaussian::adaptive_problem const adaptive(problem, mem);
+    gaussian::adaptive_model const adaptive(problem, mem);
     // The expectation of exp(-x'x) under a two-dimensional standard normal
     // is 1/3. The adaptive rule is exact because its transformed integrand
     // is constant. The post-processing adds 1.

@@ -9,9 +9,8 @@ This is the first release of quadLik.
 * You can also use `std::cref` to borrow individual Armadillo inputs
   in the survival, mixed logit and Weibull terms. Moving a term into
   a Gaussian wrapper preserves these references.
-* The C++ wrapper `rescale_shift_problem` has been removed. For a Gaussian
-  mean `m`, use `rescale_problem` and evaluate your model at `m + v` for
-  each centered random effect vector `v`.
+* For a Gaussian mean `m`, use `rescale_problem` and evaluate your model
+  at `m + v` for each centered random effect vector `v`.
 * For positive likelihoods, return the log likelihood in `eval_log()`.
   Add the score and then the full log Hessian only as needed.
   Use the same callback for each factor in
