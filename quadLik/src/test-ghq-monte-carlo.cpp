@@ -229,13 +229,13 @@ context("Contributions to a Gaussian integral") {
       double log_integrand(double const *b, simple_mem_stack<double> &) const override {
         return -.5*(1-*b)*(1-*b);
       }
-      double log_integrand_grad(double const *b, double *g,
-                                simple_mem_stack<double> &mem) const override {
+      double log_integrand_grad_wrt_point(double const *b, double *g,
+                                          simple_mem_stack<double> &mem) const override {
         *g = 1-*b;
         return log_integrand(b, mem);
       }
-      void log_integrand_hess(double const *, double *H,
-                              simple_mem_stack<double> &) const override { *H = -1; }
+      void log_integrand_hess_wrt_point(double const *, double *H,
+                                        simple_mem_stack<double> &) const override { *H = -1; }
     } model;
     simple_mem_stack<double> mem;
     arma::mat const S(1, 1, arma::fill::value(3.));
@@ -267,7 +267,7 @@ context("Contributions to a Gaussian integral") {
     check(gaussian::make_genz_keister_grid(1, 10, 4));
   }
 
-  test_that("a shifted model returns the same rows and signed masses across batches") {
+  test_that("a rescaled model returns the same rows and signed masses across batches") {
     using namespace quadLik;
     struct polynomial final : integrand {
       size_t n_vars() const override { return 2; }
@@ -277,37 +277,36 @@ context("Contributions to a Gaussian integral") {
         mem.reset_to_mark();
         std::fill_n(mem.get(32), 32, -123.);
         for(size_t i = 0; i < n; ++i) {
-          out[i] = x[i] + 2*x[i+n];
+          out[i] = -.75 + x[i] + 2*x[i+n];
           out[i+n] = 1.;
         }
       }
     } model;
     simple_mem_stack<double> mem;
     arma::mat const S{{4., 1.}, {1., 2.}};
-    arma::vec const mu{.25, -.5};
-    gaussian::rescale_shift_problem<false> shifted(S, mu, model);
+    gaussian::rescale_problem scaled(S, model);
     auto check = [&](auto const &rule, size_t n, bool signed_rule, auto... options) {
       CATCH_REQUIRE(n_points(rule, 2) == n);
       std::vector<double> x(2*n+1, 99.), w(n+1, 99.);
       double sums[2];
       save_contributions save(1, x.data(), 2*n, w.data(), n);
-      integrate(sums, rule, shifted, mem, save, options...);
-      auto const expected = integrate(rule, shifted, mem, options...);
+      integrate(sums, rule, scaled, mem, save, options...);
+      auto const expected = integrate(rule, scaled, mem, options...);
       expect_true(std::equal(expected.begin(), expected.end(), sums));
       expect_true(x.back() == 99.);
       expect_true(w.back() == 99.);
       expect_true((*std::min_element(w.begin(), w.end()) < 0) == signed_rule);
       double first = 0, cov = 0;
       for(size_t i = 0; i < n; ++i) {
-        first += w[i]*(x[i] + 2*x[n+i]);
-        cov += w[i]*(x[i]-mu[0])*(x[n+i]-mu[1]);
+        first += w[i]*(-.75 + x[i] + 2*x[n+i]);
+        cov += w[i]*x[i]*x[n+i];
       }
       expect_true(std::abs(first - sums[0]) < 1e-13);
       expect_true(std::abs(first + .75) < 1e-13);
       expect_true(std::abs(cov - S(0,1)) < 1e-13);
       expect_true(std::abs(sums[1] - 1.) < 1e-13);
       std::vector<double> again(2*n), mass(n);
-      auto const result = integrate(rule, shifted, mem, save_contributions(1, again, mass), options...);
+      auto const result = integrate(rule, scaled, mem, save_contributions(1, again, mass), options...);
       expect_true(std::equal(again.begin(), again.end(), x.begin()));
       expect_true(std::equal(mass.begin(), mass.end(), w.begin()));
       expect_true(std::equal(result.begin(), result.end(), sums));
@@ -589,7 +588,7 @@ context("Nested Genz-Keister quadrature") {
 
   test_that("fixed and adaptive nested rules integrate all built-in gradient terms") {
     using namespace quadLik;
-    arma::vec const z{0.4, -0.3}, offset{-0.5, 0.2}, weights{0.4, 0.7};
+    arma::vec const offset{-0.5, 0.2}, weights{0.4, 0.7};
     arma::mat const design{{1., -0.5}, {0.1, 0.7}}, eta{{0.2, -0.4}, {-0.3, 0.5}};
     arma::uvec const categories{0, 2};
     mixed_weibull_term<true> weibull(arma::vec{0.8, 1.1}, arma::vec{1, 0}, 1.2,
@@ -624,7 +623,7 @@ context("Nested Genz-Keister quadrature") {
       return out;
     };
     for(auto term : terms) {
-      gaussian::rescale_shift_problem<true> model(covariance, z, std::cref(*term));
+      gaussian::rescale_problem model(covariance, std::cref(*term), likelihood_outputs::value_gradient);
       gaussian::adaptive_model adapted(std::cref(model), mem);
       auto const target = integrate(ref.data(), adapted, mem);
       auto const check = integrate(coarse.data(), adapted, mem);

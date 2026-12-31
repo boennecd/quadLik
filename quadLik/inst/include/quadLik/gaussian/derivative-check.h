@@ -68,7 +68,9 @@ inline void check_derivative_point(std::vector<double> const &point, std::size_t
 /**
  * Check eval and the adaptive mode objective at the given points. Use
  * integrand_index to select the zero-based output of eval whose logarithm is
- * log_integrand. Choose points where that output is positive and finite.
+ * log_integrand. For a log batch and index zero, compare eval_log()
+ * directly so that a finite log value can be checked even in the tails.
+ * Other outputs must be positive and finite on the raw scale.
  * The check compares the objective values, the gradient against central
  * differences of both eval and the objective, and the Hessian against
  * differences of the gradient.
@@ -120,9 +122,11 @@ inline derivative_check_result check_adaptive_derivatives(
   auto eval_objective = [&](double const *x, double *out){
     simple_mem_stack<double>::scope scratch(mem);
     std::fill(values.begin(), values.end(), nan);
-    problem.eval(x, 1, values.data(), mem);
+    bool const log = problem.log_layout() && integrand_index == 0;
+    if(log) problem.eval_log(x, 1, values.data(), mem);
+    else problem.eval(x, 1, values.data(), mem);
     out[0] = std::inner_product(x, x + n, x, 0.) / 2 -
-      std::log(values[integrand_index]);
+      (log ? values[0] : std::log(values[integrand_index]));
   };
 
   derivative_check_result result;

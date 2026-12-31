@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <cmath>
 #include <numeric>
+#include <optional>
 #include <limits>
 #include <stdexcept>
 
@@ -20,13 +21,38 @@ namespace quadLik {
 
 inline constexpr size_t default_batch_size = 128;
 
+/// With n_out() == 1, either layout gives the value alone.
+/// Otherwise include the gradient and, if requested, the full column-major Hessian.
+enum class likelihood_outputs { value_gradient, value_gradient_hessian };
+
 /// Supply g(x) at the points requested by the rule. The rule defines the
-/// domain and integration measure. Fixed rules only require eval() and the
-/// dimensions. Adaptation can also use derivatives of log g(x).
+/// domain and integration measure. Fixed rules require the dimensions and
+/// either eval() or a log layout and eval_log(). Mode derivatives use x.
+/// For direct calls to these callbacks, keep output buffers disjoint from
+/// the input points, model data and each other. The built-in rules do this
+/// for you. Access each output only through its supplied pointer or a view
+/// derived from it during the call.
 struct integrand {
+protected:
+  std::optional<likelihood_outputs> log_outputs;
+
+  /// Opt in to log batches. Wrappers forward the inner model's layout.
+  explicit integrand(std::optional<likelihood_outputs> layout) : log_outputs(layout) {}
+
+public:
+  integrand() = default;
+  std::optional<likelihood_outputs> log_layout() const { return log_outputs; }
+
+  /// Supply log L alone, log L and the parameter score, or both and the
+  /// full parameter Hessian of log L. Omit weights and scaling.
+  virtual void eval_log(double const *, size_t, double * __restrict__,
+                        simple_mem_stack<double> &) const {
+    throw std::logic_error("Supply eval_log() for a log likelihood");
+  }
+
   /// the number of variables
   virtual size_t n_vars() const = 0;
-  /// the number of output
+  /// Number of output columns per point.
   virtual size_t n_out() const = 0;
 
   /**
@@ -38,41 +64,45 @@ struct integrand {
    */
   virtual void eval
     (double const *points, size_t const n_points, double * __restrict__ outs,
-     simple_mem_stack<double> &mem) const = 0;
+     simple_mem_stack<double> &mem) const;
 
-  /// evaluates log g_i for the element chosen for the adaptive method
+  /// Return log g_i at one point for adaptive quadrature.
   virtual double log_integrand
     (double const *point, simple_mem_stack<double> &mem) const {
     throw std::runtime_error("not implemented");
     return 0;
   }
 
-  /**
-   * evaluates log g_i and the gradient for the element chosen for the adaptive
-   * method
-   */
-  virtual double log_integrand_grad
+  /// Return log g_i and write its gradient with respect to the integration
+  /// variables to grad. Hold the model parameters fixed.
+  virtual double log_integrand_grad_wrt_point
     (double const *point, double * __restrict__ grad,
      simple_mem_stack<double> &mem) const {
-    throw std::runtime_error("not implemented");
-    return 0;
+    throw std::runtime_error("Log integrand gradient is unavailable");
   }
 
-  /// evaluates the Hessian of log g_i
-  virtual void log_integrand_hess
+  /// Write the Hessian of log g_i with respect to the integration variables to hess.
+  virtual void log_integrand_hess_wrt_point
     (double const *point, double *hess,
      simple_mem_stack<double> &mem) const {
-    throw std::runtime_error("not implemented");
+    throw std::runtime_error("Log integrand Hessian is unavailable");
   }
 
-  /// Optionally post-process the n_out() results. Preserve enclosing workspace
-  /// marks, as in eval().
+  /// Optionally post-process the n_out() results. Log batches share a scale
+  /// across columns, so any post-processing must be linear in the results.
+  /// Preserve enclosing workspace marks, as in eval().
   virtual void post_process
     (double *res, simple_mem_stack<double> &mem) const { }
 
   virtual ~integrand() = default;
 
-  /// Evaluate once and also copy the model coordinates to a column-major
+  /// Evaluate on the scale selected by the constructor.
+  void eval_batch(double const *points, size_t n, double *out, simple_mem_stack<double> &mem) const {
+    if(log_outputs) eval_log(points, n, out, mem);
+    else eval(points, n, out, mem);
+  }
+
+  /// Evaluate on the selected scale and copy the model coordinates to a column-major
   /// buffer with leading dimension stride. Coordinate transformations must
   /// preserve n_vars() and forward the transformed points to the inner model.
   virtual void eval_with_points(double const *points, size_t n, double *out,
@@ -81,7 +111,7 @@ struct integrand {
     size_t const dim = n_vars();
     for(size_t j = 0; j < dim; ++j)
       std::copy_n(points + j*n, n, saved + j*stride);
-    eval(points, n, out, mem);
+    eval_batch(points, n, out, mem);
   }
 };
 
@@ -117,6 +147,8 @@ struct save_contributions {
     : save_contributions(column, points.data(), points.size(), values.data(), values.size()) {}
 };
 
+namespace detail { class batch_accumulator; }
+
 /// A custom rule can accept a contribution_writer& after the workspace.
 /// Use eval() in place of problem.eval() with the weights for these rows.
 /// Accumulate the outputs and call post_process() as for ordinary integration.
@@ -146,33 +178,56 @@ public:
   }
 
   void eval(double const *points, size_t n, double *out,
-            simple_mem_stack<double> &mem, double const *weights) {
+            simple_mem_stack<double> &mem, double const *weights);
+
+private:
+  friend class detail::batch_accumulator;
+
+  void eval_batch(double const *points, size_t n, double *out,
+                  simple_mem_stack<double> &mem) {
     if(n > rows - offset)
       throw std::length_error("Rule supplied too many points");
     problem.eval_with_points(points, n, out, mem, save.points + offset, rows);
+  }
+
+  void record_log(size_t n, double const *out, double const *weights,
+                  likelihood_outputs layout);
+
+  void record(size_t n, double const *out, double const *weights) {
     auto const column = out + save.column * n;
+    auto values = save.values + offset;
     for(size_t i = 0; i < n; ++i)
-      save.values[offset + i] = weights[i] * column[i];
+      values[i] = weights[i] * column[i];
     offset += n;
   }
 
+public:
   void finish() const {
     if(offset != rows)
       throw std::length_error("Rule supplied too few points");
   }
 };
 
-/// Opt in to saving contributions. Ordinary calls need no point count,
-/// storage checks or writes. Integration still produces the processed sums.
-template<class Rule, class... Options>
-inline void integrate(double *out, Rule const &rule, integrand const &problem,
-                      simple_mem_stack<double> &workspace, save_contributions save,
-                      Options&&... options) {
+namespace likelihood_detail {
+/// Pass the same options through for raw and log results. Only the saving
+/// overload needs a point count and a writer for the duration of the rule.
+template<class Output, class Rule, class... Options>
+inline void dispatch(Output out, Rule const &rule, integrand const &problem,
+                     simple_mem_stack<double> &workspace, save_contributions save,
+                     Options&&... options) {
   simple_mem_stack<double>::scope rule_memory(workspace);
   contribution_writer writer(problem, n_points(rule, problem.n_vars()), save, out);
   integrate_rule(out, rule, problem, workspace, writer, std::forward<Options>(options)...);
   writer.finish();
 }
+
+template<class Output, class Rule, class... Options>
+inline void dispatch(Output out, Rule const &rule, integrand const &problem,
+                     simple_mem_stack<double> &workspace, Options&&... options) {
+  simple_mem_stack<double>::scope rule_memory(workspace);
+  integrate_rule(out, rule, problem, workspace, std::forward<Options>(options)...);
+}
+} // namespace likelihood_detail
 
 /// A rule defines integrate_rule(out, rule, problem, workspace, ...) in its
 /// own namespace. It writes one value per output and calls post_process().
@@ -182,8 +237,7 @@ inline void integrate(double *out, Rule const &rule, integrand const &problem,
 template<class Rule, class... Options>
 inline void integrate(double *out, Rule const &rule, integrand const &problem,
                       simple_mem_stack<double> &workspace, Options&&... options) {
-  simple_mem_stack<double>::scope rule_memory(workspace);
-  integrate_rule(out, rule, problem, workspace, std::forward<Options>(options)...);
+  likelihood_detail::dispatch(out, rule, problem, workspace, std::forward<Options>(options)...);
 }
 
 template<class Rule, class... Options>
@@ -193,9 +247,6 @@ inline std::vector<double> integrate(Rule const &rule, integrand const &problem,
   quadLik::integrate(result.data(), rule, problem, workspace, std::forward<Options>(options)...);
   return result;
 }
-
-/// Raw conditional likelihood, gradient and optional full column-major Hessian.
-enum class likelihood_outputs { value_gradient, value_gradient_hessian };
 
 namespace likelihood_detail {
 inline size_t output_count(size_t p, likelihood_outputs layout) {
@@ -221,6 +272,84 @@ inline size_t parameter_count(size_t outputs, likelihood_outputs layout) {
   return p;
 }
 
+// Convert log f, score s and log Hessian H to v, v*s and v*(H + s*s').
+// The accumulator tracks the shift across batches. Direct evaluation
+// uses the default shift of zero to return raw values and derivatives.
+// Keep the scores intact until all Hessian entries have been formed.
+// The score products and scaled contributions must fit in a double.
+inline void exponentiate(double *out, size_t n, size_t width,
+                         likelihood_outputs layout, double shift = 0.) {
+  size_t const p = parameter_count(width, layout);
+  for(size_t k = 0; k < n; ++k) {
+    out[k] = std::exp(out[k] - shift);
+    if(out[k] == 0.) // Ignore undefined scores at nodes with zero mass.
+      for(size_t j = 1; j < width; ++j) out[k+j*n] = 0.;
+  }
+  if(layout == likelihood_outputs::value_gradient_hessian)
+    for(size_t j = 0; j < p; ++j)
+      for(size_t i = 0; i < p; ++i) {
+        auto h = out + (1+p+i+j*p)*n;
+        auto si = out + (1+i)*n, sj = out + (1+j)*n;
+        for(size_t k = 0; k < n; ++k)
+          h[k] = out[k]*(h[k] + si[k]*sj[k]);
+      }
+  for(size_t j = 1; j <= p; ++j)
+    for(size_t k = 0; k < n; ++k)
+      out[k+j*n] *= out[k];
+}
+
+// Only rules that support a common log scale receive rule_output.
+// Keep double* for custom rules, including templates that deduce T from T*.
+template<class Rule> inline constexpr bool returns_log_scale = false;
+
+struct rule_output {
+  double *values, *log_scale;
+  rule_output(double *values, double *log_scale = nullptr)
+    : values(values), log_scale(log_scale) {}
+  operator double *() const { return values; }
+};
+} // namespace likelihood_detail
+
+// A raw mass can fit even when it would round to zero on the scale of
+// the integral. Save only the requested column before changing the scale.
+inline void contribution_writer::record_log(size_t n, double const *out, double const *weights,
+                                            likelihood_outputs layout) {
+  size_t const p = likelihood_detail::parameter_count(problem.n_out(), layout);
+  size_t const column = save.column;
+  for(size_t k = 0; k < n; ++k) {
+    double &value = save.values[offset + k];
+    double const v = std::exp(out[k]);
+    if(v == 0.) {
+      value = 0.;
+      continue;
+    }
+    value = column ? out[k+n*column] : 1.;
+    if(column > p) {
+      auto const index = column - 1 - p;
+      value += out[k+n*(1+index%p)] * out[k+n*(1+index/p)];
+    }
+    value = weights[k] * (v * value);
+  }
+  offset += n;
+}
+
+inline void contribution_writer::eval(double const *points, size_t n, double *out,
+                                      simple_mem_stack<double> &mem, double const *weights) {
+  eval_batch(points, n, out, mem);
+  if(auto layout = problem.log_layout())
+    likelihood_detail::exponentiate(out, n, problem.n_out(), *layout);
+  record(n, out, weights);
+}
+
+inline void integrand::eval(double const *points, size_t n, double * __restrict__ out,
+                            simple_mem_stack<double> &mem) const {
+  if(!log_outputs) throw std::logic_error("Supply eval() or select a log likelihood layout");
+  simple_mem_stack<double>::scope callback(mem);
+  eval_log(points, n, out, mem);
+  likelihood_detail::exponentiate(out, n, n_out(), *log_outputs);
+}
+
+namespace likelihood_detail {
 // A conversion to a temporary factor would leave a dangling reference.
 inline integrand const &as_integrand(integrand const &value) { return value; }
 inline integrand const &as_integrand(integrand const &&) = delete;
@@ -229,7 +358,7 @@ inline integrand const &as_integrand(integrand const &&) = delete;
 template<class... Factors>
 struct factor_list {
   std::tuple<Factors...> values;
-  std::array<size_t, sizeof...(Factors)> widths;
+  std::array<size_t, sizeof...(Factors)> counts;
 
   template<class... Args>
   explicit factor_list(Args&&... factors): values(std::forward<Args>(factors)...) {}
@@ -256,10 +385,10 @@ struct factor_copy<false> {
 template<class T>
 struct factor_list<std::vector<T>> : factor_copy<std::is_copy_constructible_v<T>> {
   std::vector<T> values;
-  std::vector<size_t> widths;
+  std::vector<size_t> counts;
 
   explicit factor_list(std::vector<T> factors):
-    values(std::move(factors)), widths(values.size()) {}
+    values(std::move(factors)), counts(values.size()) {}
 
   template<class Factor>
   static integrand const &get(Factor const &value) { return as_integrand(value); }
@@ -280,28 +409,18 @@ struct factor_list<std::vector<T>> : factor_copy<std::is_copy_constructible_v<T>
 
 namespace integrands {
 
-/**
- * Multiply the first output of each factor. Both derivative layouts
- * use the product rule without division, including at a zero factor.
- * Each factor contributes one parameter block in input order. For
- * parameter j of factor i, return its derivative times the product of
- * all other factors. The full Hessian also includes mixed blocks.
- *
- * Pass concrete factors separately for inline storage or pass a vector of
- * values or unique pointers. Copy lvalues, move rvalues and borrow only
- * with std::cref. Borrowed objects must outlive the product and its copies.
- * Supply raw Hessian blocks in eval(). Map shared parameters after integration.
- */
+/// Sum conditional log likelihoods in factor order. Each factor supplies
+/// its own parameter block. Map shared parameters after integration.
+/// Pass concrete factors separately for inline storage or pass a vector of
+/// values or unique pointers. Copy lvalues, move rvalues and borrow with
+/// std::cref. Borrowed objects must outlive the product and its copies.
+/// Supply log Hessians directly. The gradient layout also supports linear
+/// post-processing. Value-only factors work with either layout.
 template<class... Factors>
 class likelihood_product final : public integrand {
   // A forwarding factory can explicitly supply reference types.
   likelihood_detail::factor_list<std::decay_t<Factors>...> factors;
-  size_t v_n_vars = 0, v_n_out = 1;
-  bool hessian;
-
-  template<bool Hessian>
-  void eval_product(double const *points, size_t n, double *out,
-                    simple_mem_stack<double> &mem) const;
+  size_t v_n_vars = 0, v_n_out = 1, max_width = 0;
 
 public:
   // Forward straight into storage. Leave copying the product itself to
@@ -317,22 +436,21 @@ public:
   size_t n_vars() const { return v_n_vars; }
   size_t n_out() const { return v_n_out; }
 
-  void eval
-    (double const *points, size_t const n_points, double * __restrict__ outs,
-     simple_mem_stack<double> &mem) const;
+  void eval_log(double const *, size_t, double * __restrict__,
+                simple_mem_stack<double> &) const override;
+
+  void post_process(double *, simple_mem_stack<double> &) const override;
 
   double log_integrand
-    (double const *point, simple_mem_stack<double> &mem) const;
+    (double const *point, simple_mem_stack<double> &mem) const override;
 
-  double log_integrand_grad
+  double log_integrand_grad_wrt_point
     (double const *point, double * __restrict__ grad,
-     simple_mem_stack<double> &mem) const;
+     simple_mem_stack<double> &mem) const override;
 
-  void log_integrand_hess
+  void log_integrand_hess_wrt_point
     (double const *point, double *hess,
-     simple_mem_stack<double> &mem) const;
-
-  void post_process(double *res, simple_mem_stack<double> &mem) const;
+     simple_mem_stack<double> &mem) const override;
 };
 
 template<class... Factors>

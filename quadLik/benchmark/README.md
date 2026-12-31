@@ -71,6 +71,30 @@ the median and quartiles of the percentage change in time per call.
 The package vignette includes runtime–error plots for Poisson and adaptive mixed
 logit, and an independent Monte Carlo check of the Poisson likelihood.
 
+## Compare products of positive likelihoods
+
+Use the following commands from the package directory. Supply the path
+to the psqn headers in `PSQN_INCLUDE`. The two executables use the same
+ten Poisson factors, two random effects, full parameter Hessian and
+order-12 Hermite rule. The first factor has loading 0.2 or 2. Each
+adaptive call includes a new mode search.
+
+```sh
+work=$(mktemp -d)
+git archive 1790f5f inst/include | tar -x -C "$work"
+g++ -O3 -std=c++17 -DRAW_FACTORS -I"$work/inst/include" -I"$PSQN_INCLUDE" \
+  benchmark/bench-product.cpp -larmadillo -lblas -o "$work/base"
+g++ -O3 -std=c++17 -Iinst/include -I"$PSQN_INCLUDE" \
+  benchmark/bench-product.cpp -larmadillo -lblas -o "$work/log"
+OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 Rscript --vanilla benchmark/bench-product.R \
+  "$work/base" "$work/log"
+```
+
+The driver alternates the order of the executables in 30 pairs.
+It compares all 111 outputs and reports median microseconds per call
+and quartiles of the paired time ratio. A ratio below one means the
+log implementation was faster.
+
 ## Measure construction and reuse of a product
 
 On Linux with GCC and GNU ld, set `PSQN_INCLUDE` to the psqn headers.
@@ -86,7 +110,7 @@ g++ $flags -Iinst/include -I"$PSQN_INCLUDE" benchmark/bench-ownership.cpp $libs 
 ```
 
 For the pointer implementation, set `BASE_INCLUDE` to `quadLik/inst/include`
-from commit `5e2b841`. Use the same benchmark source.
+from commit `1da9b96`. Use the same benchmark source.
 
 ```sh
 g++ $flags -DQUADLIK_BASELINE -I"$BASE_INCLUDE" -I"$PSQN_INCLUDE" \

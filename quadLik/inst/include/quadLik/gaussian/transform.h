@@ -85,8 +85,7 @@ class adaptive_model final : public integrand {
   arma::mat C;
   /// the mode
   arma::vec mu;
-  /// the square root of the determinant of C^T.C
-  double sq_C_deter;
+  double log_jacobian = 0.;
 
   template<bool Save>
   void eval_impl(double const *, size_t, double *, simple_mem_stack<double> &,
@@ -104,8 +103,14 @@ public:
   size_t n_vars() const override { return v_n_vars; }
   size_t n_out() const override { return v_n_out; }
 
-  void eval(double const *x, size_t n, double *out,
+  void eval(double const *x, size_t n, double * __restrict__ out,
             simple_mem_stack<double> &mem) const override {
+    if(log_layout()) return integrand::eval(x, n, out, mem);
+    eval_impl<false>(x, n, out, mem, nullptr, 0);
+  }
+  void eval_log(double const *x, size_t n, double * __restrict__ out,
+                simple_mem_stack<double> &mem) const override {
+    if(!log_layout()) return integrand::eval_log(x, n, out, mem);
     eval_impl<false>(x, n, out, mem, nullptr, 0);
   }
   void eval_with_points(double const *x, size_t n, double *out,
@@ -128,10 +133,10 @@ using adaptive_problem = adaptive_model<detail::any_integrand>;
  * Evaluate a conditional model under N(0, Sigma). The two-argument
  * constructor forwards all outputs and post-processing of the inner model.
  * Supply a likelihood layout to append the unique covariance parameters
- * in lower-triangle column order. The inner eval() must return raw values,
- * gradients and (for the Hessian layout) full column-major Hessians.
+ * in lower-triangle column order. The inner model supplies log derivatives
+ * in eval_log() or ordinary derivatives in eval().
  *
- * With a gradient and no reference, eval() stores weighted second moments.
+ * For ordinary gradients without a reference, eval() stores weighted second moments.
  * integrate() calls post_process() to convert them to covariance derivatives.
  * The Hessian and fixed-reference paths compute all derivatives at each node.
  *
@@ -154,7 +159,7 @@ class rescale_problem final : public integrand {
   void prepare_scores(arma::mat const &S, arma::mat const &reference);
   double *rescale(double const *, simple_mem_stack<double> &) const;
   double log_ratio(double const *, size_t, double *gradient = nullptr) const;
-  template<bool Hessian>
+  template<bool Hessian, bool Log>
   void eval_derivatives(double const *, size_t, double *, simple_mem_stack<double> &) const;
 
   template<bool Save>
@@ -176,8 +181,14 @@ public:
     if(!d) throw std::logic_error("Specify a likelihood layout to count parameters");
     return d;
   }
-  void eval(double const *x, size_t n, double *out,
+  void eval(double const *x, size_t n, double * __restrict__ out,
             simple_mem_stack<double> &mem) const override {
+    if(log_layout()) return integrand::eval(x, n, out, mem);
+    eval_impl<false>(x, n, out, mem, nullptr, 0);
+  }
+  void eval_log(double const *x, size_t n, double * __restrict__ out,
+                simple_mem_stack<double> &mem) const override {
+    if(!log_layout()) return integrand::eval_log(x, n, out, mem);
     eval_impl<false>(x, n, out, mem, nullptr, 0);
   }
   void eval_with_points(double const *x, size_t n, double *out,
@@ -186,78 +197,15 @@ public:
     eval_impl<true>(x, n, out, mem, saved, stride);
   }
   double log_integrand(double const *, simple_mem_stack<double> &) const override;
-  double log_integrand_grad(double const *, double *, simple_mem_stack<double> &) const override;
-  void log_integrand_hess(double const *, double *, simple_mem_stack<double> &) const override;
+  double log_integrand_grad_wrt_point(
+    double const *, double *, simple_mem_stack<double> &) const override;
+  void log_integrand_hess_wrt_point(
+    double const *, double *, simple_mem_stack<double> &) const override;
   void post_process(double *, simple_mem_stack<double> &) const override;
 };
 
 template<class Model, class... Options>
 rescale_problem(arma::mat const &, Model, Options...) -> rescale_problem<Model>;
-
-/**
- * With comp_grad, append the mean gradient, then unique covariance
- * derivatives in lower-triangle column order. The integral is
- *
- *   A = int phi(x; m, Sigma)g(x) dx = int phi(x)g(C.x + m) dx
- *
- * The derivatives are w.r.t. Sigma and m. The derivatives for m are first.
- * This requires that we compute
- *
- *   int x phi(x)g(C.x + m)dx
- */
-template<bool comp_grad = false, class Model = detail::any_integrand>
-class rescale_shift_problem final : public integrand  {
-  arma::vec m;
-  arma::mat Sigma_chol;
-  std::decay_t<Model> model;
-  integrand const &inner_problem() const { return likelihood_detail::as_integrand(model); }
-
-  size_t const v_n_vars = Sigma_chol.n_cols,
-    n_out_inner{inner_problem().n_out()},
-    v_n_out{comp_grad ? n_out_inner + v_n_vars + v_n_vars * (v_n_vars + 1) / 2
-                      : n_out_inner};
-
-  double * rescale_center
-    (double const *point, simple_mem_stack<double> &mem) const;
-
-  template<bool Save>
-  void eval_impl(double const *, size_t, double *, simple_mem_stack<double> &,
-                 double *, size_t) const;
-
-public:
-  template<class T>
-  rescale_shift_problem(arma::mat const &Sigma, arma::vec const &m, T &&inner);
-
-  size_t n_vars() const override { return v_n_vars; }
-  size_t n_out() const override { return v_n_out; }
-
-  void eval(double const *x, size_t n, double *out,
-            simple_mem_stack<double> &mem) const override {
-    eval_impl<false>(x, n, out, mem, nullptr, 0);
-  }
-  void eval_with_points(double const *x, size_t n, double *out,
-                        simple_mem_stack<double> &mem,
-                        double *saved, size_t stride) const override {
-    eval_impl<true>(x, n, out, mem, saved, stride);
-  }
-
-  double log_integrand
-    (double const *point, simple_mem_stack<double> &mem) const override;
-
-  double log_integrand_grad
-    (double const *point, double * __restrict__ grad,
-     simple_mem_stack<double> &mem) const override;
-
-  void log_integrand_hess
-    (double const *point, double *hess,
-     simple_mem_stack<double> &mem) const override;
-
-  void post_process(double *res, simple_mem_stack<double> &mem) const override;
-};
-
-template<class Model>
-rescale_shift_problem(arma::mat const &, arma::vec const &, Model)
-  -> rescale_shift_problem<false, Model>;
 
 } // namespace quadLik::gaussian
 

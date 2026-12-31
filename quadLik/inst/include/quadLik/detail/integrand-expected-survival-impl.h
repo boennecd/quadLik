@@ -8,6 +8,7 @@ template<bool comp_grad>
 template<class Eta, class Weights, class Matrix>
 expected_survival_term<comp_grad>::expected_survival_term
   (Eta const &eta, Weights const &weights, Matrix const &M):
+  integrand(likelihood_outputs::value_gradient),
   offsets(eta), quadrature_weights(weights), design(M) {
   if(offsets.get().n_elem != quadrature_weights.get().n_elem)
     throw std::invalid_argument("eta.n_elem != weights.n_elem");
@@ -16,15 +17,14 @@ expected_survival_term<comp_grad>::expected_survival_term
 }
 
 template<bool comp_grad>
-void expected_survival_term<comp_grad>::eval
+void expected_survival_term<comp_grad>::eval_log
   (double const *points, size_t const n_points, double * __restrict__ outs,
    simple_mem_stack<double> &mem) const {
   auto const &eta = offsets.get(), &weights = quadrature_weights.get();
   auto const &M = design.get();
   simple_mem_stack<double>::scope scratch(mem);
   size_t const n_lps = M.n_rows;
-  double * const __restrict__ lps{comp_grad ? outs + n_points
-                                            : mem.get(n_lps * n_points)};
+  double * const lps = comp_grad ? outs + n_points : mem.get(n_lps * n_points);
 
   // add the offset
   for(size_t i = 0; i < n_lps; ++i)
@@ -46,35 +46,21 @@ void expected_survival_term<comp_grad>::eval
     double const weight = -weights[i];
     for(size_t j = 0; j < n_points; ++j){
       size_t const idx = j + i * n_points;
-      double const hazard = weight * std::exp(lps[idx]);
+      double const hazard = weight == 0 ? 0 : weight * std::exp(lps[idx]);
       if constexpr(comp_grad)
         lps[idx] = hazard;
       outs[j] += hazard;
     }
   }
-  for(size_t j = 0; j < n_points; ++j)
-    outs[j] = std::exp(outs[j]);
 
   if constexpr(comp_grad){
-    double * const __restrict__ d_lps{outs + n_points};
-
-    // finish the computation of the derivatives w.r.t. each linear predictor
-    for(size_t i = 0; i < n_lps; ++i)
-      for(size_t j = 0; j < n_points; ++j)
-        d_lps[j + i * n_points] *= outs[j];
-
-    // the derivatives w.r.t. eta are already set
-    outs += n_points;
-
-    // compute the derivatives w.r.t. M
-    outs += n_points * n_lps;
-
+    // lps already holds the eta scores. The M scores follow in disjoint columns.
+    double * const __restrict__ d_M = outs + n_points * (1 + n_lps);
     for(size_t k = 0; k < n_vars(); ++k)
       for(size_t i = 0; i < n_lps; ++i)
         for(size_t j = 0; j < n_points; ++j)
-          outs[j + i * n_points + k * n_points * n_lps] =
-            d_lps[j + i * n_points] * points[j + k * n_points];
-
+          d_M[j + i * n_points + k * n_points * n_lps] =
+            lps[j + i * n_points] * points[j + k * n_points];
   }
 }
 
@@ -99,13 +85,13 @@ double expected_survival_term<comp_grad>::log_integrand
 
   double out{};
   for(size_t i = 0; i < n_lps; ++i)
-    out -= weights[i] * std::exp(lp[i]);
+    if(weights[i] != 0) out -= weights[i] * std::exp(lp[i]);
 
   return out;
 }
 
 template<bool comp_grad>
-double expected_survival_term<comp_grad>::log_integrand_grad
+double expected_survival_term<comp_grad>::log_integrand_grad_wrt_point
   (double const *point, double * __restrict__ grad,
    simple_mem_stack<double> &mem) const {
   auto const &eta = offsets.get(), &weights = quadrature_weights.get();
@@ -127,7 +113,7 @@ double expected_survival_term<comp_grad>::log_integrand_grad
 
   double out{};
   for(size_t i = 0; i < n_lps; ++i){
-    lp[i] = -weights[i] * std::exp(lp[i]); // the derivative w.r.t. lp
+    lp[i] = weights[i] == 0 ? 0 : -weights[i] * std::exp(lp[i]); // the derivative w.r.t. lp
     out += lp[i];
   }
 
@@ -143,7 +129,7 @@ double expected_survival_term<comp_grad>::log_integrand_grad
 }
 
 template<bool comp_grad>
-void expected_survival_term<comp_grad>::log_integrand_hess
+void expected_survival_term<comp_grad>::log_integrand_hess_wrt_point
   (double const *point, double *hess, simple_mem_stack<double> &mem) const {
   auto const &eta = offsets.get(), &weights = quadrature_weights.get();
   auto const &M = design.get();
@@ -161,7 +147,7 @@ void expected_survival_term<comp_grad>::log_integrand_hess
        point, &i_ONE, &d_ONE, lp, &i_ONE);
 
   for(size_t i = 0; i < n_lps; ++i)
-    lp[i] = -weights[i] * std::exp(lp[i]);
+    lp[i] = weights[i] == 0 ? 0 : -weights[i] * std::exp(lp[i]);
 
   // TODO: do this smarter
   arma::mat H(hess, n_vars(), n_vars(), false, true);

@@ -198,11 +198,36 @@ receive const views of the input buffers. Treat the views and their
 aliases as read-only. Use them only during the call. Return owning
 results by value.
 
-At each node, let $f$ be the conditional likelihood and
-$s = X^\top(y - \mu)$. The gradient of $f$ is $fs$ and its Hessian is
-$f(ss^\top - X^\top \mathrm{diag}(\mu)X)$. The `eval()` callback can
-return just $f$ or append these derivatives in column-major order. The
-adaptive callbacks differentiate with respect to $u$.
+The base constructor selects the callback for the Gaussian rules. Use
+the default constructor for ordinary values and derivatives in `eval()`.
+For a positive likelihood, you can pass a likelihood layout to select
+`eval_log()`. You can implement both callbacks. If you supply only
+`eval_log()` with a layout, quadLik computes the raw outputs for
+`eval()` from the same derivatives.
+
+Compute only what the optimizer needs. For $p$ coefficients, choose a
+`quadLik::likelihood_outputs` layout and return one row per point.
+
+| Columns in `eval_log()`, in order          | `n_out()`     | Layout                   |
+|--------------------------------------------|---------------|--------------------------|
+| Log likelihood                             | `1`           | Either                   |
+| Log likelihood and score                   | `1 + p`       | `value_gradient`         |
+| Log likelihood, score and full log Hessian | `1 + p + p*p` | `value_gradient_hessian` |
+
+For an objective evaluation, return after the first column. For BFGS,
+stop after the score $s = X^\top(y - \mu)$. The example below also uses
+the log Hessian $H = -X^\top \mathrm{diag}(\mu)X$ in column-major order.
+Both derivatives are with respect to the coefficients $\beta$.
+
+Adaptive quadrature needs derivatives with respect to the integration
+point $u$ even when the optimizer requests only the value. In
+`log_integrand_grad_wrt_point()` and `log_integrand_hess_wrt_point()`,
+use $Z$ in place of $X$ in the two formulas.
+
+quadLik adds the Gaussian corrections before it exponentiates the log
+likelihood. It uses one scale for the value, gradient and Hessian across
+all batches. For a scaled likelihood $v$, it integrates $v$, $vs$ and
+$v(H + ss^\top)$. The quadrature weights keep their signs.
 
 The vignette compiles the code with `Rcpp::sourceCpp()`. To try it
 locally, save it as `poisson.cpp`.
@@ -213,15 +238,16 @@ locally, save it as `poisson.cpp`.
 // [[Rcpp::depends(quadLik, psqn, RcppArmadillo)]]
 
 class poisson_cluster final : public quadLik::arma_integrand {
-  arma::vec y, fixed;
-  arma::mat X, Z;
+  const arma::vec y, fixed;
+  const arma::mat X, Z;
   const double log_factorial;
   const bool derivatives;
 
 public:
   poisson_cluster(const arma::vec &beta, const arma::vec &y,
                   const arma::mat &X, const arma::mat &Z, bool derivatives)
-    : y(y), fixed(X * beta), X(X), Z(Z),
+    : arma_integrand(quadLik::likelihood_outputs::value_gradient_hessian),
+      y(y), fixed(X * beta), X(X), Z(Z),
       log_factorial(arma::accu(arma::lgamma(y + 1))), derivatives(derivatives) {
     if (y.is_empty() || X.n_cols == 0 || fixed.n_elem != y.n_elem || Z.n_rows != y.n_elem)
       throw std::invalid_argument("Supply one row in X and Z per count");
@@ -234,12 +260,12 @@ public:
   }
 
 protected:
-  arma::mat eval(const arma::mat &points,
-                 quadLik::simple_mem_stack<double> &) const override {
+  arma::mat eval_log(const arma::mat &points,
+                     quadLik::simple_mem_stack<double> &) const override {
     arma::mat predictor = points * Z.t();
     predictor.each_row() += fixed.t();
     const arma::mat mean = arma::exp(predictor);
-    const arma::vec value = arma::exp(predictor * y - arma::sum(mean, 1) - log_factorial);
+    const arma::vec value = predictor * y - arma::sum(mean, 1) - log_factorial;
     if (!derivatives) return value;
 
     const auto p = X.n_cols;
@@ -248,10 +274,10 @@ protected:
     arma::mat out(points.n_rows, n_out());
     out.col(0) = value;
     for (arma::uword j = 0; j < p; ++j) {
-      out.col(1 + j) = value % score.col(j);
+      out.col(1 + j) = score.col(j);
       for (arma::uword i = 0; i < p; ++i) {
         const arma::vec curvature = mean * (X.col(i) % X.col(j));
-        out.col(1 + p + i + j * p) = value % (score.col(i) % score.col(j) - curvature);
+        out.col(1 + p + i + j * p) = -curvature;
       }
     }
     return out;
@@ -264,7 +290,7 @@ protected:
       - log_factorial;
   }
 
-  quadLik::log_integrand_gradient log_integrand_grad(
+  quadLik::log_integrand_gradient log_integrand_grad_wrt_point(
       const arma::vec &u, quadLik::simple_mem_stack<double> &) const override {
     const arma::vec predictor = fixed + Z * u;
     const arma::vec mean = arma::exp(predictor);
@@ -272,7 +298,7 @@ protected:
             Z.t() * (y - mean)};
   }
 
-  arma::mat log_integrand_hess(
+  arma::mat log_integrand_hess_wrt_point(
       const arma::vec &u, quadLik::simple_mem_stack<double> &) const override {
     const arma::vec mean = arma::exp(fixed + Z * u);
     arma::mat weighted_Z = Z;
@@ -283,13 +309,17 @@ protected:
 
 std::vector<double> integrate_cluster(const quadLik::integrand &cluster,
                                       const arma::mat &Sigma, int k, bool nested,
-                                      bool adaptive, quadLik::simple_mem_stack<double> &workspace) {
+                                      bool adaptive, quadLik::simple_mem_stack<double> &workspace,
+                                      bool log_scale, std::size_t p) {
   const quadLik::gaussian::rescale_problem problem(Sigma, std::cref(cluster));
   auto integrate = [&](const quadLik::integrand &model) {
     using namespace quadLik::gaussian;
-    if (nested)
-      return quadLik::integrate(genz_keister_cached{static_cast<std::size_t>(k)}, model, workspace);
-    return quadLik::integrate(hermite{k}, model, workspace);
+    auto apply = [&](const auto &rule) {
+      if (log_scale) return quadLik::log_likelihood(rule, model, workspace, p);
+      return quadLik::integrate(rule, model, workspace);
+    };
+    if (nested) return apply(genz_keister_cached{static_cast<std::size_t>(k)});
+    return apply(hermite{k});
   };
   if (adaptive) {
     const quadLik::gaussian::adaptive_model adapted(std::cref(problem), workspace);
@@ -305,10 +335,8 @@ std::vector<double> poisson_likelihood(
     int k, bool nested, bool adaptive, bool derivatives, bool log_scale) {
   quadLik::simple_mem_stack<double> workspace;
   const poisson_cluster cluster(beta, y, X, Z, derivatives);
-  auto result = integrate_cluster(cluster, Sigma, k, nested, adaptive, workspace);
-  if (log_scale)
-    quadLik::log_likelihood(result.data(), result.size(), beta.n_elem);
-  return result;
+  return integrate_cluster(cluster, Sigma, k, nested, adaptive, workspace,
+                           log_scale, beta.n_elem);
 }
 
 // [[Rcpp::export(rng = false)]]
@@ -316,8 +344,8 @@ bool check_poisson_derivatives(
     const arma::vec &beta, const arma::vec &y,
     const arma::mat &X, const arma::mat &Z, const arma::mat &Sigma) {
   quadLik::simple_mem_stack<double> workspace;
-  const quadLik::gaussian::rescale_problem problem(
-    Sigma, poisson_cluster(beta, y, X, Z, false));
+  const poisson_cluster cluster(beta, y, X, Z, false);
+  const quadLik::gaussian::rescale_problem problem(Sigma, std::cref(cluster));
   const auto result = quadLik::gaussian::check_adaptive_derivatives(
     problem, {{0., 0., 0.}, {0.5, -0.4, 0.2}}, workspace);
   return result.passed();
@@ -334,7 +362,7 @@ bool check_likelihood(
     return poisson_cluster(arma::vec(par), y, X, Z, true);
   };
   auto integrate_at = [&](const quadLik::integrand &cluster) {
-    return integrate_cluster(cluster, Sigma, k, false, adaptive, workspace);
+    return integrate_cluster(cluster, Sigma, k, false, adaptive, workspace, true, beta.size());
   };
   const auto result = check_parameter_derivatives(
     make_problem, integrate_at, likelihood_outputs::value_gradient_hessian,
@@ -369,9 +397,7 @@ Sigma <- matrix(data = c(0.7, 0.16, -0.1,
 
 `quadLik::gaussian::rescale_problem` applies the covariance.
 `quadLik::gaussian::adaptive_model` uses the derivatives to find the
-mode and scale the rule around it. In `integrate_cluster()`, both models
-live until the call finishes. Here `std::cref` lets the wrappers use
-them without copying them.
+mode and scale the rule around it.
 
 Choose the grid and adaptation separately. By default, `k` is the number
 of Gauss–Hermite nodes per dimension. With `nested = TRUE`, `k` is the
@@ -421,8 +447,10 @@ wrapper’s allocations and copies.
 
 For adaptive quadrature, call `check_adaptive_derivatives()` to check
 the log integrand and its derivatives with respect to the random
-effects. This example uses two points in standardized coordinates. At
-each point, the selected integrand output must be positive and finite.
+effects. This example uses two points in standardized coordinates. For a
+log likelihood, the checker compares the first column of `eval_log()`
+directly. For ordinary `eval()`, the selected output must be positive
+and finite.
 
 ``` r
 check_poisson_derivatives(beta = beta0, y = y, X = X, Z = Z, Sigma = Sigma)
@@ -437,10 +465,16 @@ and component indices, derivative order, and both values.
 ## Check the likelihood derivatives before fitting
 
 Call `check_parameter_derivatives()` separately for the model
-parameters. It compares the gradient and Hessian with finite differences
-of the integrated likelihood. Here the covariance is known, so we vary
-only $\beta$. We also supply two random-effect points to check the
-conditional likelihood derivatives at those points.
+parameters. The checker differentiates the first output of
+`integrate_at` numerically. Here we return the marginal log likelihood,
+score and Hessian from `quadLik::log_likelihood()`. You can return the
+raw outputs of `quadLik::integrate()` instead. Use the log scale if the
+raw likelihood could round to zero and hide a derivative error.
+
+The covariance is known, so we vary only $\beta$. We also supply two
+random-effect points. The checker uses `eval_log()` directly at these
+points for a log layout and `eval()` otherwise. This choice is
+independent of the scale of the integral.
 
 Omit the points after `workspace` to check only the integrated
 derivatives. Use this default when you estimate the covariance with
@@ -476,7 +510,7 @@ checks
 timing[["elapsed"]]
 ```
 
-    ## [1] 1.686
+    ## [1] 2.455
 
 Each row shows the results for one coefficient vector. The last number
 gives the elapsed time in seconds for all six checks. If a check fails,
@@ -488,11 +522,12 @@ value and gradient.
 ## Fit the intercept and slope
 
 With `log_scale = TRUE`, the C++ function calls
-`quadLik::log_likelihood()` after integration. It replaces the
-likelihood and its derivatives in place. For two coefficients, entry 1
-is the log-likelihood, entries 2 and 3 are the score and entries 4
-through 7 are the Hessian in column-major order. Negate the result
-because `nlminb()` minimizes its objective.
+`quadLik::log_likelihood()` with the rule. This function restores the
+log scale once per cluster. The log likelihood can stay finite even when
+the raw integral rounds to zero. For two coefficients, entry 1 is the
+log-likelihood, entries 2 and 3 are the score and entries 4 through 7
+are the Hessian in column-major order. Negate the result because
+`nlminb()` minimizes its objective.
 
 ``` r
 nll <- function(beta, derivatives) {
@@ -535,19 +570,10 @@ integral.
 
 ### Sum independent cluster contributions
 
-Call `quadLik::add_log_likelihood()` once per cluster. Pass the **raw**
-integral and its derivatives. The function converts them to the log
-scale and adds them to `total`. Calling `log_likelihood()` first would
-transform the same contribution twice.
-
-Initialize `total` once. Use the same parameter order for every cluster.
-For $p$ coefficients, the Poisson example returns either the likelihood
-alone or all `1 + p + p * p` entries with the gradient and Hessian. If
-your integrand returns the likelihood and gradient only,
-`add_log_likelihood()` also accepts those `1 + p` entries.
-
-For a nonempty collection of clusters, get the output size from the
-first cluster.
+For independent clusters, add the results of `log_likelihood()` in the
+same parameter coordinates. Use the same layout for all clusters. For
+example, for a nonempty collection of Poisson clusters with $p$
+coefficients, use the following loop.
 
 ``` cpp
 const auto n_out = clusters.front().n_out();
@@ -555,10 +581,15 @@ std::vector<double> total(n_out, 0.);
 for (const auto &cluster : clusters) {
   if (cluster.n_out() != n_out)
     throw std::invalid_argument("Inconsistent cluster output dimensions");
-  auto raw = integrate_cluster(cluster, Sigma, k, nested, adaptive, workspace);
-  quadLik::add_log_likelihood(total.data(), raw.data(), n_out, p);
+  auto term = integrate_cluster(cluster, Sigma, k, nested, adaptive, workspace, true, p);
+  for (std::size_t j = 0; j < n_out; ++j) total[j] += term[j];
 }
 ```
+
+If you already have a positive, finite **raw** integral and its
+derivatives, you can call
+`quadLik::add_log_likelihood(total.data(), raw.data(), n_out, p)`. This
+helper takes the log and adds the result. Use it only on raw values.
 
 ## Compare runtime and error
 
@@ -600,7 +631,7 @@ data.frame(reference, refinement_gap = abs(reference - reference_check),
 ```
 
     ##     reference refinement_gap monte_carlo        mc_se difference_in_se
-    ## 1 0.003905018   2.428613e-17 0.003903462 3.130707e-06       -0.4970456
+    ## 1 0.003905018   2.602085e-17 0.003903462 3.130707e-06       -0.4970456
 
 The two million independent draws check the scale of the reference. The
 Monte Carlo uncertainty exceeds the differences between the most
@@ -718,11 +749,11 @@ data.frame(rule = c("Tensor", "Genz–Keister"), order_or_level = c(order, level
 ```
 
     ##           rule order_or_level points max_gradient_error median_us
-    ## 1       Tensor              6   7776       9.992947e-08  2266.186
-    ## 2 Genz–Keister              7   2033       4.850810e-08   827.940
+    ## 1       Tensor              6   7776       9.992947e-08  2614.653
+    ## 2 Genz–Keister              7   2033       4.850810e-08   677.767
 
 Both rules meet the gradient target. Genz–Keister visits 2,033 points
-per call and tensor visits 7,776. At this accuracy, Genz–Keister was 2.7
+per call and tensor visits 7,776. At this accuracy, Genz–Keister was 3.9
 times as fast in this run. The [five-model
 benchmark](quadLik/benchmark/README.md) also compares other orders and
 includes grid construction.
@@ -881,11 +912,12 @@ The function `second_moment()` returns 3, the expected squared norm of a
 three-dimensional standard normal vector.
 
 Use `quadLik::gaussian::rescale_problem` for a centered normal
-distribution with a covariance matrix. Use
-`quadLik::gaussian::rescale_shift_problem` to also supply a mean vector.
-To use `quadLik::gaussian::adaptive_model`, implement the log integrand,
-its gradient, and its Hessian for the output that determines the
-adaptation.
+distribution. For a nonzero mean $m$, write $u = m + v$ and integrate
+over the centered variable $v$. For example, a predictor $\eta + Zu$
+becomes $(\eta + Zm) + Zv$.
+
+For `quadLik::gaussian::adaptive_model`, supply the log integrand and
+its gradient and Hessian with respect to the integration point.
 
 ## Use the C++ headers in an R package
 
@@ -967,30 +999,58 @@ A downstream rule for another measure can define
 `integrate_rule(out, rule, problem, workspace)` in its own C++ namespace
 and use the same integrand.
 
-## Return an owning model from a factory
+### Supply a positive likelihood or a factor
 
-Use `quadLik::integrands::likelihood_product` to multiply positive
-likelihood factors. In each factor’s `eval()`, return the value first
-and then its parameter derivatives. For two factors $f$ and $g$, the
-product returns $fg$, $g\nabla f$ and $f\nabla g$, in that order. Add
-the corresponding gradient entries for parameters that both factors use.
+Use the same interface for one likelihood and for each factor in a
+product. The Poisson example shows the Armadillo interface. Here is a
+pointer callback for one factor $f(u;b) = \exp(bu)$ with a scalar
+parameter $b$. At each node, `eval_log()` holds $u$ fixed and
+differentiates $bu$ with respect to $b$. The score is $u$ and the log
+Hessian is zero.
 
-For a full parameter Hessian, each factor must return its value,
-gradient and full column-major Hessian from `eval()`. Select the Hessian
-layout explicitly. The product then includes the mixed derivatives
-between factors. To estimate the covariance matrix `S`, pass the same
-layout to `rescale_problem` and the product.
+``` cpp
+struct factor final : quadLik::integrand {
+  double b;
+  explicit factor(double b)
+    : integrand(quadLik::likelihood_outputs::value_gradient_hessian), b(b) {}
+  std::size_t n_vars() const override { return 1; }
+  std::size_t n_out() const override { return 3; }
+  void eval_log(const double *u, std::size_t n, double *out,
+                quadLik::simple_mem_stack<double> &) const override {
+    for (std::size_t i = 0; i < n; ++i) {
+      out[i] = b*u[i];
+      out[i+n] = u[i];
+      out[i+2*n] = 0.;
+    }
+  }
+};
+```
 
-Suppose `make_first()` and `make_second()` return factors that own their
-data. The factory can return the transformed model directly. You can
-move the result and integrate it later.
+For fixed GHQ, pass one factor directly or combine several with
+`likelihood_product`. At each node, the product adds the log likelihoods
+and concatenates the scores in factor order.
+
+At fixed $u$, the conditional log Hessian is block diagonal if the
+factors have separate parameters. Each diagonal block contains one
+factor’s full log Hessian, including its off-diagonal entries. The
+blocks between factors are zero.
+
+The likelihood itself can have nonzero mixed derivatives. For the two
+factors below, each score is $u$. The mixed derivative of their product
+$L$ with respect to the two parameters is $L u^2$. After integration,
+the marginal log likelihood can also have nonzero mixed derivatives
+because the factors share the same random effect.
+
+Use the same layout in both factors, the product and `rescale_problem`.
+This factory returns a model that owns both factors. You can move the
+model and integrate it after the factory returns.
 
 ``` cpp
 using namespace quadLik::gaussian;
 auto make_model(const arma::mat &S) {
   constexpr auto layout = quadLik::likelihood_outputs::value_gradient_hessian;
   auto cluster = quadLik::integrands::likelihood_product(
-    layout, make_first(), make_second());
+    layout, factor(.25), factor(.5));
   return rescale_problem(S, std::move(cluster), layout);
 }
 
@@ -1003,17 +1063,35 @@ The parameter order is the first factor, the second factor and then the
 lower triangle of `S`, including the diagonal, in column order. Each
 off-diagonal derivative accounts for both symmetric entries. For
 gradients alone, use `quadLik::likelihood_outputs::value_gradient` in
-both constructors and supply the value and gradient for each factor. For
-known `S`, use `rescale_problem model(S, cluster)` and pass the number
-of conditional parameters to `log_likelihood()`.
+the factors and both wrappers. Supply the log likelihood and score for
+each factor. For known `S`, use `rescale_problem model(S, cluster)` and
+pass the number of conditional parameters to `log_likelihood()`.
 
 For shared coefficients, apply the chain rule to the combined gradient
 and Hessian. The installed agent guide shows how to check these
 derivatives.
 
-For adaptation, `log_integrand_grad()` and `log_integrand_hess()` sum
-the derivatives of the log factors with respect to the integration
-variables.
+For adaptive GHQ, implement three more callbacks in each factor. Hold
+$b$ fixed and differentiate $\log f(u;b) = bu$ with respect to the
+integration variable $u$.
+
+- `log_integrand()` returns $bu$.
+- `log_integrand_grad_wrt_point()` returns $bu$ and writes the gradient
+  $b$.
+- `log_integrand_hess_wrt_point()` writes the Hessian, which is zero
+  here.
+
+All factors use the same $u$, so the product adds their gradients and
+Hessians with respect to $u$.
+
+Supply the conditional model only. The ordinary covariance transform
+needs no density ratio. The fixed-reference transform adds the log
+density ratio. The adaptive transform adds its log Jacobian and normal
+density correction. Do not add these terms in `eval_log()`.
+
+For signed functions or exact zeros with undefined log derivatives, use
+ordinary `eval()` for the whole integrand. Both `quadLik::eval()` and
+`quadLik::integrate()` return raw values for either interface.
 
 ### Migrate pointer-based calls
 
@@ -1025,8 +1103,8 @@ arguments.
 
 Products and Gaussian wrappers copy named models. Pass a temporary or
 use `std::move` to transfer a model, including a move-only model. A
-fixed product stores the factors and their output widths inline. If the
-count depends on the data, pass a vector of concrete values. For
+fixed product stores the factors and their parameter counts inline. If
+the count depends on the data, pass a vector of concrete values. For
 different factor types, move a vector of
 `std::unique_ptr<quadLik::integrand>` into the product.
 
@@ -1034,13 +1112,7 @@ Use `adaptive_model(std::move(model), workspace)` for inline storage.
 The constructor uses the workspace only during adaptation. The
 compatibility type `adaptive_problem` uses one allocation for the whole
 owned model. It retains `adaptive_problem::mode_problem` for custom mode
-searches. The mode search borrows the model and workspace. For a nonzero
-mean, `rescale_shift_problem<true>` and `rescale_shift_problem<false>`
-own the mean and use one allocation for the model. Like
-`adaptive_problem`, both types are move-only. For example, pass a
-shifted model to `adaptive_model(std::move(shifted), workspace)`. For
-inline storage, specify the model type as the second template argument
-of `rescale_shift_problem`.
+searches. The mode search borrows the model and workspace.
 
 To borrow a model, pass `std::cref(model)`. Use this form when your
 function receives only a `const quadLik::integrand &`. Keep the model
@@ -1072,8 +1144,9 @@ using namespace quadLik::gaussian;
 quadLik::expected_survival_term<true> term(
   std::cref(eta), std::cref(weights), std::cref(M));
 rescale_problem scaled(S, std::move(term), quadLik::likelihood_outputs::value_gradient);
+const auto n_parameters = scaled.n_parameters();
 adaptive_model adapted(std::move(scaled), workspace);
-auto result = quadLik::integrate(hermite{order}, adapted, workspace);
+auto result = quadLik::log_likelihood(hermite{order}, adapted, workspace, n_parameters);
 ```
 
 Keep the Armadillo objects and their backing buffers alive and unchanged

@@ -36,29 +36,29 @@ template<int Tag>
 struct poisson final : integrand {
   size_t j;
   double beta;
-  poisson(size_t j, double beta): j(j), beta(beta) {}
+  poisson(size_t j, double beta): integrand(full), j(j), beta(beta) {}
   poisson(poisson &&) = default;
   poisson(poisson const &) = delete;
   size_t n_vars() const override { return 2; }
   size_t n_out() const override { return 3; }
-  void eval(double const *x, size_t n, double *out, workspace &) const override {
+  void eval_log(double const *x, size_t n, double *out, workspace &) const override {
     for(size_t i = 0; i < n; ++i) {
       double const eta = beta + x[i+j*n], mu = std::exp(eta);
-      out[i] = std::exp(eta - mu);
-      out[i+n] = out[i]*(1-mu);
-      out[i+2*n] = out[i+n]*(1-mu) - mu*out[i];
+      out[i] = eta - mu;
+      out[i+n] = 1-mu;
+      out[i+2*n] = -mu;
     }
   }
   double log_integrand(double const *x, workspace &) const override {
     double const eta = beta + x[j];
     return eta - std::exp(eta);
   }
-  double log_integrand_grad(double const *x, double *g, workspace &mem) const override {
+  double log_integrand_grad_wrt_point(double const *x, double *g, workspace &mem) const override {
     g[1-j] = 0;
     g[j] = 1 - std::exp(beta + x[j]);
     return log_integrand(x, mem);
   }
-  void log_integrand_hess(double const *x, double *h, workspace &) const override {
+  void log_integrand_hess_wrt_point(double const *x, double *h, workspace &) const override {
     std::fill_n(h, 4, 0.);
     h[3*j] = -std::exp(beta + x[j]);
   }

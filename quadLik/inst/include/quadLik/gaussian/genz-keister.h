@@ -22,7 +22,7 @@ inline void check_sparse_batch(size_t dim, size_t outputs, size_t target_size) {
 
 class genz_keister_grid;
 /// Write n_out() values to a result buffer disjoint from the integration inputs.
-inline void integrate_rule(double *out, genz_keister_grid const &grid,
+inline void integrate_rule(likelihood_detail::rule_output out, genz_keister_grid const &grid,
                            integrand const &problem, simple_mem_stack<double> &mem);
 
 /// Owns the standardized nodes and signed weights for repeated integrations.
@@ -47,7 +47,7 @@ public:
 
 private:
   template<class Writer>
-  void integrate_grid(double * __restrict__ res, integrand const &problem,
+  void integrate_grid(likelihood_detail::rule_output res, integrand const &problem,
                       simple_mem_stack<double> &mem, Writer writer) const {
     rule_point_count(*this, problem.n_vars());
     size_t const outputs = problem.n_out();
@@ -56,23 +56,23 @@ private:
     size_t const capacity = std::min(batch_size, n_points());
     detail::check_sparse_batch(dimension, outputs, capacity);
     double *outs = mem.get(capacity * outputs);
-    std::fill_n(res, outputs, 0.);
+    quadLik::detail::batch_accumulator sum(res, problem);
     for(size_t start = 0; start < n_points();) {
       size_t const n = std::min(capacity, n_points() - start);
       // Each batch directly views the next contiguous block of stored coordinates.
-      quadLik::detail::accumulate_batch(res, outputs, outs, n, points.data() + start * dimension,
-                                        weights.data() + start, problem, mem, writer);
+      sum.add(outs, n, points.data() + start * dimension,
+              weights.data() + start, mem, writer);
       start += n;
     }
-    problem.post_process(res, mem);
+    sum.finish(mem);
   }
 
-  friend void integrate_rule(double *out, genz_keister_grid const &grid,
+  friend void integrate_rule(likelihood_detail::rule_output out, genz_keister_grid const &grid,
                              integrand const &problem, simple_mem_stack<double> &mem) {
     grid.integrate_grid(out, problem, mem, nullptr);
   }
 
-  friend void integrate_rule(double *out, genz_keister_grid const &grid,
+  friend void integrate_rule(likelihood_detail::rule_output out, genz_keister_grid const &grid,
                              integrand const &problem, simple_mem_stack<double> &mem,
                              contribution_writer &writer) {
     grid.integrate_grid(out, problem, mem, &writer);
@@ -211,14 +211,14 @@ inline size_t rule_point_count(genz_keister rule, size_t dim) {
   return detail::sparse_point_count(dim, rule.level);
 }
 
-inline void integrate_rule(double *out, genz_keister rule,
+inline void integrate_rule(likelihood_detail::rule_output out, genz_keister rule,
                            integrand const &problem, simple_mem_stack<double> &mem,
                            std::size_t target_size = default_batch_size) {
   auto const grid = make_genz_keister_grid(problem.n_vars(), rule.level, target_size);
   integrate_rule(out, grid, problem, mem);
 }
 
-inline void integrate_rule(double *out, genz_keister rule,
+inline void integrate_rule(likelihood_detail::rule_output out, genz_keister rule,
                            integrand const &problem, simple_mem_stack<double> &mem,
                            contribution_writer &writer, size_t target_size = default_batch_size) {
   auto const grid = make_genz_keister_grid(problem.n_vars(), rule.level, target_size);
@@ -226,5 +226,10 @@ inline void integrate_rule(double *out, genz_keister rule,
 }
 
 } // namespace quadLik::gaussian
+
+namespace quadLik::likelihood_detail {
+template<> inline constexpr bool returns_log_scale<gaussian::genz_keister> = true;
+template<> inline constexpr bool returns_log_scale<gaussian::genz_keister_grid> = true;
+}
 
 #endif

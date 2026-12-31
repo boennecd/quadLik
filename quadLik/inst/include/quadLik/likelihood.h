@@ -84,8 +84,18 @@ template<class Rule, class... Options>
 inline std::vector<double> log_likelihood(Rule const &rule, integrand const &problem,
                                           simple_mem_stack<double> &workspace,
                                           std::size_t p, Options&&... options) {
-  auto values = quadLik::integrate(rule, problem, workspace, std::forward<Options>(options)...);
+  std::vector<double> values(problem.n_out());
+  auto const layout = problem.log_layout();
+  if(layout && values.size() > 1 && likelihood_detail::parameter_count(values.size(), *layout) != p)
+    throw std::invalid_argument("Parameter count differs from the log likelihood layout");
+  double shift = 0.;
+  if constexpr(likelihood_detail::returns_log_scale<Rule>) {
+    likelihood_detail::rule_output out(values.data(), &shift);
+    likelihood_detail::dispatch(out, rule, problem, workspace, std::forward<Options>(options)...);
+  } else
+    quadLik::integrate(values.data(), rule, problem, workspace, std::forward<Options>(options)...);
   log_likelihood(values.data(), values.size(), p);
+  values[0] += shift;
   return values;
 }
 

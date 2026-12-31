@@ -70,6 +70,7 @@ public:
   template<class Events = arma::vec, class Matrix = arma::mat>
   mixed_weibull_term(arma::vec const &time, Events const &events_in, double shape,
                      arma::vec const &eta, Matrix const &Z_in):
+    integrand(likelihood_outputs::value_gradient),
     log_ratio(time.n_elem), indicators(events_in), shape(shape), design(Z_in) {
     auto const &event = indicators.get();
     auto const &Z = design.get();
@@ -101,16 +102,12 @@ public:
   size_t n_vars() const override { return design.get().n_rows; }
   size_t n_out() const override { return comp_grad ? 2 + log_ratio.n_elem + design.get().n_elem : 1; }
 
-  void eval(double const *points, size_t n, double *out,
-            simple_mem_stack<double> &) const override {
+  void eval_log(double const *points, size_t n, double * __restrict__ out,
+                simple_mem_stack<double> &) const override {
     for(size_t i = 0; i < n; ++i) {
       double *scores = comp_grad ? out + i + n : nullptr;
-      double const value = std::exp(evaluate(points + i, n, scores, nullptr, nullptr));
-      out[i] = value;
+      out[i] = evaluate(points + i, n, scores, nullptr, nullptr);
       if constexpr(comp_grad) {
-        // Scale the scores only after all observations have contributed.
-        for(size_t j = 0; j <= log_ratio.n_elem; ++j)
-          scores[j*n] = value == 0 ? 0 : value * scores[j*n];
         double *dz = scores + (log_ratio.n_elem + 1)*n;
         for(size_t j = 0; j < log_ratio.n_elem; ++j)
           for(size_t k = 0; k < n_vars(); ++k)
@@ -123,13 +120,13 @@ public:
     return evaluate(point, 1, nullptr, nullptr, nullptr);
   }
 
-  double log_integrand_grad(double const *point, double *grad,
-                            simple_mem_stack<double> &) const override {
+  double log_integrand_grad_wrt_point(double const *point, double *grad,
+                                      simple_mem_stack<double> &) const override {
     return evaluate(point, 1, nullptr, grad, nullptr);
   }
 
-  void log_integrand_hess(double const *point, double *hess,
-                          simple_mem_stack<double> &) const override {
+  void log_integrand_hess_wrt_point(double const *point, double *hess,
+                                    simple_mem_stack<double> &) const override {
     evaluate(point, 1, nullptr, nullptr, hess);
   }
 };
