@@ -42,15 +42,15 @@ protected:
     return -arma::dot(point, point);
   }
 
-  log_integrand_gradient log_integrand_grad(
+  log_integrand_gradient log_integrand_grad_wrt_point(
       arma::vec const &point, simple_mem_stack<double> &mem) const override {
     if(wrong_shape)
       return {0., arma::vec(1)};
     return {log_integrand(point, mem), -2 * point};
   }
 
-  arma::mat log_integrand_hess(arma::vec const &,
-                              simple_mem_stack<double> &) const override {
+  arma::mat log_integrand_hess_wrt_point(arma::vec const &,
+                                         simple_mem_stack<double> &) const override {
     if(wrong_shape)
       return arma::mat(1, 4);
     return -2 * arma::eye(2, 2);
@@ -120,11 +120,11 @@ context("Armadillo quadrature interface") {
     problem.expected_point = point.memptr();
     expect_true(quadLik::log_integrand(problem, point, mem) == -5);
     expect_true(problem.borrowed_point);
-    auto const gradient = quadLik::log_integrand_grad(problem, point, mem);
+    auto const gradient = quadLik::log_integrand_grad_wrt_point(problem, point, mem);
     expect_true(gradient.value == -5);
     expect_true(arma::approx_equal(gradient.gradient, -2 * point, "absdiff", 0));
     expect_true(arma::approx_equal(
-      quadLik::log_integrand_hess(problem, point, mem), -2 * arma::eye(2, 2),
+      quadLik::log_integrand_hess_wrt_point(problem, point, mem), -2 * arma::eye(2, 2),
       "absdiff", 0));
 
     arma::vec const raw_result{2.};
@@ -221,9 +221,9 @@ context("Armadillo quadrature interface") {
                             std::invalid_argument);
     CATCH_REQUIRE_THROWS_AS(quadLik::log_integrand(problem, arma::vec(1), mem),
                             std::invalid_argument);
-    CATCH_REQUIRE_THROWS_AS(quadLik::log_integrand_grad(problem, arma::vec(1), mem),
+    CATCH_REQUIRE_THROWS_AS(quadLik::log_integrand_grad_wrt_point(problem, arma::vec(1), mem),
                             std::invalid_argument);
-    CATCH_REQUIRE_THROWS_AS(quadLik::log_integrand_hess(problem, arma::vec(1), mem),
+    CATCH_REQUIRE_THROWS_AS(quadLik::log_integrand_hess_wrt_point(problem, arma::vec(1), mem),
                             std::invalid_argument);
     CATCH_REQUIRE_THROWS_AS(quadLik::post_process(problem, arma::vec(2), mem),
                             std::invalid_argument);
@@ -239,9 +239,9 @@ context("Armadillo quadrature interface") {
     integrand const &base = problem;
     CATCH_REQUIRE_THROWS_AS(quadLik::eval(base, arma::mat(3, 2), mem),
                             std::invalid_argument);
-    CATCH_REQUIRE_THROWS_AS(quadLik::log_integrand_grad(problem, arma::vec(2), mem),
+    CATCH_REQUIRE_THROWS_AS(quadLik::log_integrand_grad_wrt_point(problem, arma::vec(2), mem),
                             std::invalid_argument);
-    CATCH_REQUIRE_THROWS_AS(quadLik::log_integrand_hess(problem, arma::vec(2), mem),
+    CATCH_REQUIRE_THROWS_AS(quadLik::log_integrand_hess_wrt_point(problem, arma::vec(2), mem),
                             std::invalid_argument);
     CATCH_REQUIRE_THROWS_AS(quadLik::post_process(problem, arma::vec(1), mem),
                             std::invalid_argument);

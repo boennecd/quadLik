@@ -64,7 +64,7 @@ inline double likelihood_product::log_integrand
   return out;
 }
 
-inline double likelihood_product::log_integrand_grad
+inline double likelihood_product::log_integrand_grad_wrt_point
   (double const *point, double * __restrict__ grad,
    simple_mem_stack<double> &mem) const {
   simple_mem_stack<double>::scope scratch(mem);
@@ -75,14 +75,14 @@ inline double likelihood_product::log_integrand_grad
   double out{};
   for(auto p : problems){
     simple_mem_stack<double>::scope callback_memory(mem);
-    out += p->log_integrand_grad(point, grad_inner, mem);
+    out += p->log_integrand_grad_wrt_point(point, grad_inner, mem);
     for(size_t i = 0; i < n_vars(); ++i)
       grad[i] += grad_inner[i];
   }
   return out;
 }
 
-inline void likelihood_product::log_integrand_hess
+inline void likelihood_product::log_integrand_hess_wrt_point
   (double const *point, double *hess,
    simple_mem_stack<double> &mem) const {
   size_t const n_vars_sq{n_vars() * n_vars()};
@@ -93,7 +93,7 @@ inline void likelihood_product::log_integrand_hess
   std::fill(hess, hess + n_vars_sq, 0);
   for(auto p : problems){
     simple_mem_stack<double>::scope callback_memory(mem);
-    p->log_integrand_hess(point, hess_inner, mem);
+    p->log_integrand_hess_wrt_point(point, hess_inner, mem);
     for(size_t i = 0; i < n_vars_sq; ++i)
       hess[i] += hess_inner[i];
   }

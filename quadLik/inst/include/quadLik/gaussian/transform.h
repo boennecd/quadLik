@@ -154,8 +154,10 @@ public:
     eval_impl<true>(x, n, out, mem, saved, stride);
   }
   double log_integrand(double const *, simple_mem_stack<double> &) const override;
-  double log_integrand_grad(double const *, double *, simple_mem_stack<double> &) const override;
-  void log_integrand_hess(double const *, double *, simple_mem_stack<double> &) const override;
+  double log_integrand_grad_wrt_point(
+    double const *, double *, simple_mem_stack<double> &) const override;
+  void log_integrand_hess_wrt_point(
+    double const *, double *, simple_mem_stack<double> &) const override;
   void post_process(double *, simple_mem_stack<double> &) const override;
 };
 
@@ -215,11 +217,11 @@ public:
   double log_integrand
     (double const *point, simple_mem_stack<double> &mem) const override;
 
-  double log_integrand_grad
+  double log_integrand_grad_wrt_point
     (double const *point, double * __restrict__ grad,
      simple_mem_stack<double> &mem) const override;
 
-  void log_integrand_hess
+  void log_integrand_hess_wrt_point
     (double const *point, double *hess,
      simple_mem_stack<double> &mem) const override;
 

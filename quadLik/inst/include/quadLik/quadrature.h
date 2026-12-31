@@ -16,7 +16,8 @@ namespace quadLik {
 
 inline constexpr size_t default_batch_size = 128;
 
-/// Value, gradient and optional full column-major Hessian.
+/// With n_out() == 1, either layout gives the value alone.
+/// Otherwise include the gradient and, if requested, the full column-major Hessian.
 enum class likelihood_outputs { value_gradient, value_gradient_hessian };
 
 /// Supply g(x) at the points requested by the rule. The rule defines the
@@ -37,8 +38,8 @@ public:
   integrand() = default;
   std::optional<likelihood_outputs> log_layout() const { return log_outputs; }
 
-  /// Positive likelihoods supply log L, parameter scores and optionally the
-  /// log Hessian, in the same column order as eval(). No weights or scaling.
+  /// Supply log L alone, log L and the parameter score, or both and the
+  /// full parameter Hessian of log L. Omit weights and scaling.
   virtual void eval_log(double const *, size_t, double * __restrict__,
                         simple_mem_stack<double> &) const {
     throw std::logic_error("Supply eval_log() for a log likelihood");
@@ -46,7 +47,7 @@ public:
 
   /// the number of variables
   virtual size_t n_vars() const = 0;
-  /// the number of output
+  /// Number of output columns per point.
   virtual size_t n_out() const = 0;
 
   /**
@@ -69,18 +70,17 @@ public:
 
   /// Return log g_i and write its gradient with respect to the integration
   /// variables to grad. Hold the model parameters fixed.
-  virtual double log_integrand_grad
+  virtual double log_integrand_grad_wrt_point
     (double const *point, double * __restrict__ grad,
      simple_mem_stack<double> &mem) const {
-    throw std::runtime_error("not implemented");
-    return 0;
+    throw std::runtime_error("Log integrand gradient is unavailable");
   }
 
   /// Write the Hessian of log g_i with respect to the integration variables to hess.
-  virtual void log_integrand_hess
+  virtual void log_integrand_hess_wrt_point
     (double const *point, double *hess,
      simple_mem_stack<double> &mem) const {
-    throw std::runtime_error("not implemented");
+    throw std::runtime_error("Log integrand Hessian is unavailable");
   }
 
   /// Optionally post-process the n_out() results. Log batches share a scale
@@ -371,11 +371,11 @@ public:
   double log_integrand
     (double const *point, simple_mem_stack<double> &mem) const override;
 
-  double log_integrand_grad
+  double log_integrand_grad_wrt_point
     (double const *point, double * __restrict__ grad,
      simple_mem_stack<double> &mem) const override;
 
-  void log_integrand_hess
+  void log_integrand_hess_wrt_point
     (double const *point, double *hess,
      simple_mem_stack<double> &mem) const override;
 };

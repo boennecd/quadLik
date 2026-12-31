@@ -42,10 +42,11 @@ likelihood in C++. You can still use quadLik for mode finding, adaptive
 quadrature and covariance derivatives.
 
 When a user describes a model and asks for a likelihood approximation,
-give them a runnable function and an example. For estimation, return the
+give them a runnable function and an example. For estimation, provide the
 marginal log likelihood, analytic gradient and full Hessian for all unknown
-parameters, including covariance entries. Document the input shapes and
-parameter order. Let the caller change the quadrature order for checks.
+parameters, including covariance entries. Compute only the outputs the
+caller needs at each step. Document the input shapes and parameter order.
+Let the caller change the quadrature order for checks.
 Check the parameter derivatives before fitting. For adaptive quadrature,
 also check the log integrand. Keep both checks outside the fitting loop.
 
@@ -60,9 +61,9 @@ and return one expectation per requested prediction on its original scale.
 
 For maximum likelihood, call the compiled function once per trial parameter
 vector and loop over the clusters in C++. For positive likelihoods,
-supply a batch of conditional log likelihoods and parameter derivatives
-in `eval_log()`. Use `quadLik::log_likelihood(rule, problem, workspace, d)`
-to get one marginal log likelihood, score and Hessian per cluster.
+supply the conditional log likelihoods and any requested parameter
+derivatives in `eval_log()`. Use `quadLik::log_likelihood(rule, problem, workspace, d)`
+to get the marginal log likelihood and the requested derivatives per cluster.
 
 To estimate all coefficients and the covariance matrix, follow
 [Estimate the coefficients and covariance together](#estimate-the-coefficients-and-covariance-together).
@@ -193,17 +194,20 @@ cached grid handle.
 ## Return likelihood derivatives at each node
 
 Derive from `quadLik::arma_integrand` or `quadLik::integrand`.
-Select the log layout in the base constructor. For example, use
-`arma_integrand(quadLik::likelihood_outputs::value_gradient_hessian)`.
-In `eval_log()`, return one row per node. For p conditional parameters,
-set `n_out() = 1 + p + p*p`. Exclude the covariance entries here.
-For a positive likelihood f, supply these columns in order.
+Pass a `quadLik::likelihood_outputs` layout to the base constructor.
+Return one row per node from `eval_log()`. Count only the p conditional
+parameters here. The covariance wrapper adds its own derivatives.
 
-```text
-log f,  gradient of log f,  full column-major Hessian of log f
-```
+| Columns in `eval_log()`, in order | `n_out()` | Layout |
+|---|---|---|
+| Log likelihood | `1` | Either |
+| Log likelihood and score | `1 + p` | `value_gradient` |
+| Log likelihood, score and full log Hessian | `1 + p + p*p` | `value_gradient_hessian` |
 
-Return both mixed blocks. Use the same interface for a new factor.
+For an objective evaluation, stop after the first column. For a BFGS
+gradient evaluation, stop after the score. If you need the Hessian,
+write it in column-major order and include both mixed blocks.
+Use the same interface for each factor.
 For the pointer interface, write entry j for node i at `out[i + n*j]`
 with n nodes and zero-based indices. See the worked examples in `quadLik.md`.
 
@@ -217,8 +221,9 @@ on the chosen scale fit in a double. A node whose scaled likelihood rounds
 to zero contributes zero to all derivatives.
 Do not multiply the scores by f or add the outer product in `eval_log()`.
 
-For adaptive quadrature, implement `log_integrand()`,
-`log_integrand_grad()` (value and gradient) and `log_integrand_hess()`.
+Adaptive quadrature needs three callbacks even for a value alone.
+Implement `log_integrand()`, `log_integrand_grad_wrt_point()` (value and
+gradient) and `log_integrand_hess_wrt_point()`.
 Differentiate the conditional log likelihood with respect to the random
 effects u, or the reduced variables v if you changed coordinates. These
 derivatives help locate the mode and scale the quadrature nodes.
@@ -256,11 +261,11 @@ If S enters only through the Gaussian distribution, the conditional
 model needs no derivatives with respect to S. At each optimizer step,
 construct the current positive definite covariance S. For each cluster,
 evaluate the conditional model with the current coefficients.
-`rescale_problem` adds the covariance gradient, the covariance Hessian
-and both coefficient–covariance blocks.
+`rescale_problem` adds the covariance score. If you request the Hessian,
+it also adds the covariance block and both coefficient–covariance blocks.
 
 Use your conditional model as `cluster` in the following code.
-Its `eval_log()` must return the log likelihood, score and full log Hessian.
+This example requests the log likelihood, score and full log Hessian.
 
 ```cpp
 using namespace quadLik::gaussian;
@@ -302,10 +307,11 @@ Next come `S[lower.tri(x = S, diag = TRUE)]` in column order. For K = 2 these ar
 S11, S21 and S22. The S21 derivative already accounts for both symmetric
 entries. The full d by d Hessian includes both mixed blocks.
 
-For gradients alone, return the log likelihood and p scores from `eval_log()` and
-select `quadLik::likelihood_outputs::value_gradient`. Use the same layout
-for all factors and the covariance wrapper. Omitting the layout on the
-product selects gradient mode. Omitting it on the wrapper fixes S.
+For BFGS, use `quadLik::likelihood_outputs::value_gradient` in the model,
+the product and the covariance wrapper. For the objective alone, return
+one column and use `rescale_problem model(S, cluster)` to omit covariance
+derivatives. Keep the positive parameter count in `log_likelihood()`.
+
 The wrapper assumes that S enters only through the Gaussian distribution.
 If the conditional likelihood also uses S directly, expose that dependence
 as conditional parameters and apply the chain rule.

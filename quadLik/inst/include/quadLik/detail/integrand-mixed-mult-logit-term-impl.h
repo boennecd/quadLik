@@ -110,7 +110,7 @@ double mixed_mult_logit_term<comp_grad>::log_integrand(
 }
 
 template<bool comp_grad>
-double mixed_mult_logit_term<comp_grad>::log_integrand_grad(
+double mixed_mult_logit_term<comp_grad>::log_integrand_grad_wrt_point(
     double const *point, double * __restrict__ grad,
     simple_mem_stack<double> &mem) const {
   simple_mem_stack<double>::scope scratch(mem);
@@ -126,7 +126,7 @@ double mixed_mult_logit_term<comp_grad>::log_integrand_grad(
 }
 
 template<bool comp_grad>
-void mixed_mult_logit_term<comp_grad>::log_integrand_hess(
+void mixed_mult_logit_term<comp_grad>::log_integrand_hess_wrt_point(
     double const *point, double *hess, simple_mem_stack<double> &mem) const {
   simple_mem_stack<double>::scope scratch(mem);
   double * const __restrict__ prob = mem.get(n_vars());

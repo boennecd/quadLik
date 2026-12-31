@@ -512,15 +512,49 @@ likelihood layout to select <code>eval_log()</code>. You can implement
 both callbacks. If you supply only <code>eval_log()</code> with a
 layout, quadLik computes the raw outputs for <code>eval()</code> from
 the same derivatives.</p>
-<p>Here <code>eval_log()</code> returns the conditional log likelihood
-in the first column. It differentiates with respect to the coefficients
-<span class="math inline">\(\beta\)</span>. Append the score <span class="math inline">\(s = X^\top(y - \mu)\)</span> and the log Hessian
-<span class="math inline">\(H = -X^\top \mathrm{diag}(\mu)X\)</span> in
-column-major order.</p>
-<p>For adaptive quadrature, <code>log_integrand_grad()</code> and
-<code>log_integrand_hess()</code> differentiate with respect to the
-integration variables <span class="math inline">\(u\)</span> (the random
-effects). Use <span class="math inline">\(Z\)</span> in place of <span class="math inline">\(X\)</span> in both formulas.</p>
+<p>Compute only what the optimizer needs. For <span class="math inline">\(p\)</span> coefficients, choose a
+<code>quadLik::likelihood_outputs</code> layout and return one row per
+point.</p>
+<table>
+<colgroup>
+<col width="33%" />
+<col width="33%" />
+<col width="33%" />
+</colgroup>
+<thead>
+<tr class="header">
+<th>Columns in <code>eval_log()</code>, in order</th>
+<th><code>n_out()</code></th>
+<th>Layout</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td>Log likelihood</td>
+<td><code>1</code></td>
+<td>Either</td>
+</tr>
+<tr class="even">
+<td>Log likelihood and score</td>
+<td><code>1 + p</code></td>
+<td><code>value_gradient</code></td>
+</tr>
+<tr class="odd">
+<td>Log likelihood, score and full log Hessian</td>
+<td><code>1 + p + p*p</code></td>
+<td><code>value_gradient_hessian</code></td>
+</tr>
+</tbody>
+</table>
+<p>For an objective evaluation, return after the first column. For BFGS,
+stop after the score <span class="math inline">\(s = X^\top(y -
+\mu)\)</span>. The example below also uses the log Hessian <span class="math inline">\(H = -X^\top \mathrm{diag}(\mu)X\)</span> in
+column-major order. Both derivatives are with respect to the
+coefficients <span class="math inline">\(\beta\)</span>.</p>
+<p>Adaptive quadrature needs derivatives with respect to the integration
+point <span class="math inline">\(u\)</span> even when the optimizer
+requests only the value. In <code>log_integrand_grad_wrt_point()</code>
+and <code>log_integrand_hess_wrt_point()</code>, use <span class="math inline">\(Z\)</span> in place of <span class="math inline">\(X\)</span> in the two formulas.</p>
 <p>quadLik adds the Gaussian corrections before it exponentiates the log
 likelihood. It uses one scale for the value, gradient and Hessian across
 all batches. For a scaled likelihood <span class="math inline">\(v\)</span>, it integrates <span class="math inline">\(v\)</span>, <span class="math inline">\(vs\)</span> and <span class="math inline">\(v(H +
@@ -584,7 +618,7 @@ To try it locally, save it as <code>poisson.cpp</code>.</p>
 <span id="cb7-55"><a href="#cb7-55" tabindex="-1"></a>      <span class="op">-</span> log_factorial<span class="op">;</span></span>
 <span id="cb7-56"><a href="#cb7-56" tabindex="-1"></a>  <span class="op">}</span></span>
 <span id="cb7-57"><a href="#cb7-57" tabindex="-1"></a></span>
-<span id="cb7-58"><a href="#cb7-58" tabindex="-1"></a>  quadLik<span class="op">::</span>log_integrand_gradient log_integrand_grad<span class="op">(</span></span>
+<span id="cb7-58"><a href="#cb7-58" tabindex="-1"></a>  quadLik<span class="op">::</span>log_integrand_gradient log_integrand_grad_wrt_point<span class="op">(</span></span>
 <span id="cb7-59"><a href="#cb7-59" tabindex="-1"></a>      <span class="at">const</span> arma<span class="op">::</span>vec <span class="op">&amp;</span>u<span class="op">,</span> quadLik<span class="op">::</span>simple_mem_stack<span class="op">&lt;</span><span class="dt">double</span><span class="op">&gt;</span> <span class="op">&amp;)</span> <span class="at">const</span> <span class="kw">override</span> <span class="op">{</span></span>
 <span id="cb7-60"><a href="#cb7-60" tabindex="-1"></a>    <span class="at">const</span> arma<span class="op">::</span>vec predictor <span class="op">=</span> fixed <span class="op">+</span> Z <span class="op">*</span> u<span class="op">;</span></span>
 <span id="cb7-61"><a href="#cb7-61" tabindex="-1"></a>    <span class="at">const</span> arma<span class="op">::</span>vec mean <span class="op">=</span> arma<span class="op">::</span>exp<span class="op">(</span>predictor<span class="op">);</span></span>
@@ -592,7 +626,7 @@ To try it locally, save it as <code>poisson.cpp</code>.</p>
 <span id="cb7-63"><a href="#cb7-63" tabindex="-1"></a>            Z<span class="op">.</span>t<span class="op">()</span> <span class="op">*</span> <span class="op">(</span>y <span class="op">-</span> mean<span class="op">)};</span></span>
 <span id="cb7-64"><a href="#cb7-64" tabindex="-1"></a>  <span class="op">}</span></span>
 <span id="cb7-65"><a href="#cb7-65" tabindex="-1"></a></span>
-<span id="cb7-66"><a href="#cb7-66" tabindex="-1"></a>  arma<span class="op">::</span>mat log_integrand_hess<span class="op">(</span></span>
+<span id="cb7-66"><a href="#cb7-66" tabindex="-1"></a>  arma<span class="op">::</span>mat log_integrand_hess_wrt_point<span class="op">(</span></span>
 <span id="cb7-67"><a href="#cb7-67" tabindex="-1"></a>      <span class="at">const</span> arma<span class="op">::</span>vec <span class="op">&amp;</span>u<span class="op">,</span> quadLik<span class="op">::</span>simple_mem_stack<span class="op">&lt;</span><span class="dt">double</span><span class="op">&gt;</span> <span class="op">&amp;)</span> <span class="at">const</span> <span class="kw">override</span> <span class="op">{</span></span>
 <span id="cb7-68"><a href="#cb7-68" tabindex="-1"></a>    <span class="at">const</span> arma<span class="op">::</span>vec mean <span class="op">=</span> arma<span class="op">::</span>exp<span class="op">(</span>fixed <span class="op">+</span> Z <span class="op">*</span> u<span class="op">);</span></span>
 <span id="cb7-69"><a href="#cb7-69" tabindex="-1"></a>    arma<span class="op">::</span>mat weighted_Z <span class="op">=</span> Z<span class="op">;</span></span>
@@ -1115,11 +1149,16 @@ to integrate.</p>
 <p>The function <code>second_moment()</code> returns 3, the expected
 squared norm of a three-dimensional standard normal vector.</p>
 <p>Use <code>quadLik::gaussian::rescale_problem</code> for a centered
-normal distribution with a covariance matrix. Use
-<code>quadLik::gaussian::rescale_shift_problem</code> to also supply a
-mean vector. To use <code>quadLik::gaussian::adaptive_problem</code>,
-implement the log integrand, its gradient, and its Hessian for the
-output that determines the adaptation.</p>
+normal distribution. Use
+<code>quadLik::gaussian::rescale_shift_problem</code> to supply a mean
+vector too. With a fixed mean and covariance, either wrapper can pass
+through all the derivatives of your model. To add mean and covariance
+gradients with <code>rescale_shift_problem&lt;true&gt;</code>, select
+<code>value_gradient</code> for a log integrand. This wrapper does not
+compute Hessian entries for the mean and covariance.</p>
+<p>For <code>quadLik::gaussian::adaptive_problem</code>, supply the log
+integrand and its gradient and Hessian with respect to the integration
+point.</p>
 </div>
 </div>
 <div id="use-the-c-headers-in-an-r-package" class="section level2">
@@ -1248,9 +1287,9 @@ derivatives.</p>
 integration variable <span class="math inline">\(u\)</span>.</p>
 <ul>
 <li><code>log_integrand()</code> returns <span class="math inline">\(bu\)</span>.</li>
-<li><code>log_integrand_grad()</code> returns <span class="math inline">\(bu\)</span> and writes the gradient <span class="math inline">\(b\)</span>.</li>
-<li><code>log_integrand_hess()</code> writes the Hessian, which is zero
-here.</li>
+<li><code>log_integrand_grad_wrt_point()</code> returns <span class="math inline">\(bu\)</span> and writes the gradient <span class="math inline">\(b\)</span>.</li>
+<li><code>log_integrand_hess_wrt_point()</code> writes the Hessian,
+which is zero here.</li>
 </ul>
 <p>All factors use the same <span class="math inline">\(u\)</span>, so
 the product adds their gradients and Hessians with respect to <span class="math inline">\(u\)</span>.</p>

@@ -110,13 +110,13 @@ public:
     return evaluate(point, 1, nullptr, nullptr, nullptr);
   }
 
-  double log_integrand_grad(double const *point, double *grad,
-                            simple_mem_stack<double> &) const override {
+  double log_integrand_grad_wrt_point(double const *point, double *grad,
+                                      simple_mem_stack<double> &) const override {
     return evaluate(point, 1, nullptr, grad, nullptr);
   }
 
-  void log_integrand_hess(double const *point, double *hess,
-                          simple_mem_stack<double> &) const override {
+  void log_integrand_hess_wrt_point(double const *point, double *hess,
+                                    simple_mem_stack<double> &) const override {
     evaluate(point, 1, nullptr, nullptr, hess);
   }
 };

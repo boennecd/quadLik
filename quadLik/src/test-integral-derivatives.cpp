@@ -28,12 +28,12 @@ struct exponential_term final : integrand {
     return theta[0] * x[0] + (p > 1 ? theta[1] * x[0] * x[0] : 0.)
       + (p > 2 ? theta[2] : 0.);
   }
-  double log_integrand_grad(double const *x, double *g,
-                            simple_mem_stack<double> &mem) const override {
+  double log_integrand_grad_wrt_point(double const *x, double *g,
+                                      simple_mem_stack<double> &mem) const override {
     g[0] = theta[0] + (p > 1 ? 2 * theta[1] * x[0] : 0.);
     return log_integrand(x, mem);
   }
-  void log_integrand_hess(double const *, double *h, simple_mem_stack<double> &) const override {
+  void log_integrand_hess_wrt_point(double const *, double *h, simple_mem_stack<double> &) const override {
     h[0] = (p > 1 ? 2 * theta[1] : 0.) + (corrupt ? .2 : 0);
   }
   void eval(double const *x, size_t n, double *out, simple_mem_stack<double> &mem) const override {
@@ -87,10 +87,14 @@ context("Integrated likelihood derivatives") {
     arma::vec m(1,arma::fill::zeros);
     gaussian::rescale_problem scaled(S, term);
     gaussian::rescale_shift_problem<> shifted(S, m, term);
-    double point = 0., out[3];
-    CATCH_REQUIRE_THROWS_AS(adapted.eval_log(&point, 1, out, mem), std::logic_error);
-    CATCH_REQUIRE_THROWS_AS(scaled.eval_log(&point, 1, out, mem), std::logic_error);
-    CATCH_REQUIRE_THROWS_AS(shifted.eval_log(&point, 1, out, mem), std::logic_error);
+    auto check_raw_only = [&](integrand const &problem) {
+      std::vector<double> point(problem.n_vars()), out(problem.n_out());
+      CATCH_REQUIRE_THROWS_AS(problem.eval_log(point.data(), 1, out.data(), mem),
+                              std::logic_error);
+    };
+    check_raw_only(adapted);
+    check_raw_only(scaled);
+    check_raw_only(shifted);
   }
 
   test_that("the two checks report different derivatives for each layout and rule") {

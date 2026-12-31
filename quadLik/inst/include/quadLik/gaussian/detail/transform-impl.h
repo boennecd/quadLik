@@ -22,7 +22,7 @@ inline double adaptive_problem::mode_problem::func(double const *val){
 inline double adaptive_problem::mode_problem::grad
   (double const * __restrict__ val, double * __restrict__ gr){
   simple_mem_stack<double>::scope callback_memory(mem);
-  double const out{-problem.log_integrand_grad(val, gr, mem)};
+  double const out{-problem.log_integrand_grad_wrt_point(val, gr, mem)};
   std::for_each(gr, gr + size(), [](double &res){ res *= -1; });
 
   double extra_term{};
@@ -37,7 +37,7 @@ inline double adaptive_problem::mode_problem::grad
 
 inline void adaptive_problem::mode_problem::hess(double const *val, double *out){
   simple_mem_stack<double>::scope callback_memory(mem);
-  problem.log_integrand_hess(val, out, mem);
+  problem.log_integrand_hess_wrt_point(val, out, mem);
   size_t const n = size();
   std::transform(out, out + n * n, out, [](double x){ return -x; });
   for(size_t i = 0; i < n; ++i)
@@ -352,14 +352,14 @@ inline double rescale_problem::log_integrand
   return inner_problem.log_integrand(u, mem) + log_ratio(point, 1);
 }
 
-inline double rescale_problem::log_integrand_grad
+inline double rescale_problem::log_integrand_grad_wrt_point
   (double const *point, double * __restrict__ gr,
    simple_mem_stack<double> &mem) const {
   simple_mem_stack<double>::scope scratch(mem);
   auto u = rescale(point, mem);
 
   simple_mem_stack<double>::scope callback_memory(mem);
-  double const out{inner_problem.log_integrand_grad(u, gr, mem)};
+  double const out{inner_problem.log_integrand_grad_wrt_point(u, gr, mem)};
 
   // compute gr <- Sigma_chol.gr
   {
@@ -374,14 +374,14 @@ inline double rescale_problem::log_integrand_grad
   return out + log_ratio(point, 1, gr);
 }
 
-inline void rescale_problem::log_integrand_hess
+inline void rescale_problem::log_integrand_hess_wrt_point
   (double const *point, double * __restrict__ hess,
    simple_mem_stack<double>&mem) const {
   simple_mem_stack<double>::scope scratch(mem);
   auto u = rescale(point, mem);
 
   simple_mem_stack<double>::scope callback_memory(mem);
-  inner_problem.log_integrand_hess(u, hess, mem);
+  inner_problem.log_integrand_hess_wrt_point(u, hess, mem);
 
   // compute hess <- Sigma_chol.hess.Sigma_chol^T
   {
@@ -500,14 +500,14 @@ double rescale_shift_problem<comp_grad>::log_integrand
 }
 
 template<bool comp_grad>
-double rescale_shift_problem<comp_grad>::log_integrand_grad
+double rescale_shift_problem<comp_grad>::log_integrand_grad_wrt_point
   (double const *point, double * __restrict__ gr,
    simple_mem_stack<double> &mem) const {
   simple_mem_stack<double>::scope scratch(mem);
   auto u = rescale_center(point, mem);
 
   simple_mem_stack<double>::scope callback_memory(mem);
-  double const out{inner_problem.log_integrand_grad(u, gr, mem)};
+  double const out{inner_problem.log_integrand_grad_wrt_point(u, gr, mem)};
 
   // compute gr <- Sigma_chol.gr
   {
@@ -523,14 +523,14 @@ double rescale_shift_problem<comp_grad>::log_integrand_grad
 }
 
 template<bool comp_grad>
-void rescale_shift_problem<comp_grad>::log_integrand_hess
+void rescale_shift_problem<comp_grad>::log_integrand_hess_wrt_point
   (double const *point, double * __restrict__ hess,
    simple_mem_stack<double>&mem) const {
   simple_mem_stack<double>::scope scratch(mem);
   auto u = rescale_center(point, mem);
 
   simple_mem_stack<double>::scope callback_memory(mem);
-  inner_problem.log_integrand_hess(u, hess, mem);
+  inner_problem.log_integrand_hess_wrt_point(u, hess, mem);
 
   // compute hess <- Sigma_chol.hess.Sigma_chol^T
   {

@@ -24,11 +24,11 @@ struct exponential final : arma_integrand {
   double log_integrand(arma::vec const &u, simple_mem_stack<double> &) const override {
     return arma::dot(b, u);
   }
-  log_integrand_gradient log_integrand_grad(
+  log_integrand_gradient log_integrand_grad_wrt_point(
       arma::vec const &u, simple_mem_stack<double> &) const override {
     return {arma::dot(b, u), b};
   }
-  arma::mat log_integrand_hess(arma::vec const &, simple_mem_stack<double> &) const override {
+  arma::mat log_integrand_hess_wrt_point(arma::vec const &, simple_mem_stack<double> &) const override {
     return arma::zeros<arma::mat>(n_vars(), n_vars());
   }
 };
@@ -55,11 +55,11 @@ struct normal_kernel final : arma_integrand {
     double r = arma::dot(w, u) - a;
     return -.5*r*r;
   }
-  log_integrand_gradient log_integrand_grad(
+  log_integrand_gradient log_integrand_grad_wrt_point(
       arma::vec const &u, simple_mem_stack<double> &mem) const override {
     return {log_integrand(u, mem), (a - arma::dot(w, u))*w};
   }
-  arma::mat log_integrand_hess(arma::vec const &, simple_mem_stack<double> &) const override {
+  arma::mat log_integrand_hess_wrt_point(arma::vec const &, simple_mem_stack<double> &) const override {
     return -w*w.t();
   }
 };
@@ -556,8 +556,8 @@ context("Joint likelihood derivatives") {
     double const point[]{0., 0.};
     double g[2], h[4];
     expect_true(std::abs(term.log_integrand(point, mem)+std::log(2.)) < 1e-14);
-    expect_true(std::abs(term.log_integrand_grad(point, g, mem)+std::log(2.)) < 1e-14);
-    term.log_integrand_hess(point, h, mem);
+    expect_true(std::abs(term.log_integrand_grad_wrt_point(point, g, mem)+std::log(2.)) < 1e-14);
+    term.log_integrand_hess_wrt_point(point, h, mem);
     expect_true((g[0] == .5 && g[1] == -.5));
     expect_true((h[0] == -.25 && h[1] == .25 && h[2] == .25 && h[3] == -.25));
     expect_true(check_adaptive_derivatives(term, {{0.,0.},{.1,-.2}}, mem).passed());

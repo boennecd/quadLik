@@ -29,15 +29,15 @@ struct check_problem : integrand {
     }
   }
 
-  double log_integrand_grad(double const *x, double *out,
-                            simple_mem_stack<double> &mem) const override {
+  double log_integrand_grad_wrt_point(double const *x, double *out,
+                                      simple_mem_stack<double> &mem) const override {
     out[0] = 2 * x[0] * x[1] + (wrong_gradient ? 1 : 0);
     out[1] = x[0] * x[0] - 2 * x[1];
     return log_integrand(x, mem);
   }
 
-  void log_integrand_hess(double const *x, double *out,
-                          simple_mem_stack<double> &) const override {
+  void log_integrand_hess_wrt_point(double const *x, double *out,
+                                    simple_mem_stack<double> &) const override {
     out[0] = 2 * x[1];
     out[1] = out[2] = 2 * x[0];
     out[3] = wrong_hessian ? -3 : -2;

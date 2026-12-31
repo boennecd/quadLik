@@ -229,13 +229,13 @@ context("Contributions to a Gaussian integral") {
       double log_integrand(double const *b, simple_mem_stack<double> &) const override {
         return -.5*(1-*b)*(1-*b);
       }
-      double log_integrand_grad(double const *b, double *g,
-                                simple_mem_stack<double> &mem) const override {
+      double log_integrand_grad_wrt_point(double const *b, double *g,
+                                          simple_mem_stack<double> &mem) const override {
         *g = 1-*b;
         return log_integrand(b, mem);
       }
-      void log_integrand_hess(double const *, double *H,
-                              simple_mem_stack<double> &) const override { *H = -1; }
+      void log_integrand_hess_wrt_point(double const *, double *H,
+                                        simple_mem_stack<double> &) const override { *H = -1; }
     } model;
     simple_mem_stack<double> mem;
     arma::mat const S(1, 1, arma::fill::value(3.));

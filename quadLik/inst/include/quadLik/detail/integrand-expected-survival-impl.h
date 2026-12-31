@@ -85,7 +85,7 @@ double expected_survival_term<comp_grad>::log_integrand
 }
 
 template<bool comp_grad>
-double expected_survival_term<comp_grad>::log_integrand_grad
+double expected_survival_term<comp_grad>::log_integrand_grad_wrt_point
   (double const *point, double * __restrict__ grad,
    simple_mem_stack<double> &mem) const {
   simple_mem_stack<double>::scope scratch(mem);
@@ -121,7 +121,7 @@ double expected_survival_term<comp_grad>::log_integrand_grad
 }
 
 template<bool comp_grad>
-void expected_survival_term<comp_grad>::log_integrand_hess
+void expected_survival_term<comp_grad>::log_integrand_hess_wrt_point
   (double const *point, double *hess, simple_mem_stack<double> &mem) const {
   simple_mem_stack<double>::scope scratch(mem);
   size_t const n_lps = M.n_rows;

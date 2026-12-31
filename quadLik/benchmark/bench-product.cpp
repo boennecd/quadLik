@@ -42,14 +42,14 @@ struct poisson final : integrand {
     double const eta = b + z1*u[0] + z2*u[1];
     return y*eta - std::exp(eta);
   }
-  double log_integrand_grad(double const *u, double *g,
+  double log_integrand_grad_wrt_point(double const *u, double *g,
                             simple_mem_stack<double> &) const override {
     double const eta = b + z1*u[0] + z2*u[1], mu = std::exp(eta);
     g[0] = z1*(y-mu);
     g[1] = z2*(y-mu);
     return y*eta - mu;
   }
-  void log_integrand_hess(double const *u, double *h, simple_mem_stack<double> &) const override {
+  void log_integrand_hess_wrt_point(double const *u, double *h, simple_mem_stack<double> &) const override {
     double const m = -std::exp(b + z1*u[0] + z2*u[1]);
     h[0] = m*z1*z1;
     h[1] = h[2] = m*z1*z2;

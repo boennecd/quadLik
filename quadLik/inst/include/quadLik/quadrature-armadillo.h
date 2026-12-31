@@ -97,25 +97,25 @@ inline double log_integrand(integrand const &problem, arma::vec const &point,
   return problem.log_integrand(point.memptr(), mem);
 }
 
-inline log_integrand_gradient log_integrand_grad(
+inline log_integrand_gradient log_integrand_grad_wrt_point(
     integrand const &problem, arma::vec const &point,
     simple_mem_stack<double> &mem) {
   detail::check_point(problem, point);
   arma::vec gradient(point.n_elem, arma::fill::none);
   simple_mem_stack<double>::scope scratch(mem);
-  double const value = problem.log_integrand_grad(
+  double const value = problem.log_integrand_grad_wrt_point(
     point.memptr(), gradient.memptr(), mem);
   return {value, std::move(gradient)};
 }
 
-inline arma::mat log_integrand_hess(integrand const &problem,
-                                   arma::vec const &point,
-                                   simple_mem_stack<double> &mem) {
+inline arma::mat log_integrand_hess_wrt_point(
+    integrand const &problem, arma::vec const &point,
+    simple_mem_stack<double> &mem) {
   detail::check_point(problem, point);
   detail::check_arma_shape(point.n_elem, point.n_elem);
   arma::mat hessian(point.n_elem, point.n_elem, arma::fill::none);
   simple_mem_stack<double>::scope scratch(mem);
-  problem.log_integrand_hess(point.memptr(), hessian.memptr(), mem);
+  problem.log_integrand_hess_wrt_point(point.memptr(), hessian.memptr(), mem);
   return hessian;
 }
 
@@ -145,7 +145,7 @@ class arma_integrand : public integrand {
 protected:
   using integrand::integrand;
 
-  /// Return an n_points by n_out() matrix of log likelihoods and their
+  /// Return one row per point with the log likelihood and any requested
   /// derivatives with respect to the model parameters.
   virtual arma::mat eval_log(arma::mat const &, simple_mem_stack<double> &) const {
     throw std::logic_error("Supply eval_log() for a log likelihood");
@@ -168,15 +168,15 @@ protected:
 
   /// Return the log integrand and its gradient with respect to the integration
   /// variables. The gradient has length n_vars().
-  virtual log_integrand_gradient log_integrand_grad(
+  virtual log_integrand_gradient log_integrand_grad_wrt_point(
       arma::vec const &, simple_mem_stack<double> &) const {
     throw std::runtime_error("Log integrand gradient is unavailable");
   }
 
   /// Return the n_vars() by n_vars() Hessian of the log integrand with
   /// respect to the integration variables.
-  virtual arma::mat log_integrand_hess(arma::vec const &,
-                                      simple_mem_stack<double> &) const {
+  virtual arma::mat log_integrand_hess_wrt_point(
+      arma::vec const &, simple_mem_stack<double> &) const {
     throw std::runtime_error("Log integrand Hessian is unavailable");
   }
 
@@ -226,13 +226,13 @@ private:
     return log_integrand(view, mem);
   }
 
-  double log_integrand_grad(double const *point, double *gradient,
-                            simple_mem_stack<double> &mem) const final {
+  double log_integrand_grad_wrt_point(double const *point, double *gradient,
+                                      simple_mem_stack<double> &mem) const final {
     simple_mem_stack<double>::scope callback_memory(mem);
     auto const n = n_vars();
     detail::check_arma_shape(n, 1);
     arma::vec const view(const_cast<double *>(point), n, false, true);
-    auto const result = log_integrand_grad(view, mem);
+    auto const result = log_integrand_grad_wrt_point(view, mem);
     if(result.gradient.n_elem != view.n_elem)
       throw std::invalid_argument("The gradient length must equal n_vars()");
     if(!result.gradient.is_empty())
@@ -240,13 +240,13 @@ private:
     return result.value;
   }
 
-  void log_integrand_hess(double const *point, double *hessian,
-                         simple_mem_stack<double> &mem) const final {
+  void log_integrand_hess_wrt_point(double const *point, double *hessian,
+                                    simple_mem_stack<double> &mem) const final {
     simple_mem_stack<double>::scope callback_memory(mem);
     auto const n = n_vars();
     detail::check_arma_shape(n, n);
     arma::vec const view(const_cast<double *>(point), n, false, true);
-    arma::mat const result = log_integrand_hess(view, mem);
+    arma::mat const result = log_integrand_hess_wrt_point(view, mem);
     if(result.n_rows != view.n_elem || result.n_cols != view.n_elem)
       throw std::invalid_argument("The Hessian must have n_vars() rows and columns");
     if(!result.is_empty())

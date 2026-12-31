@@ -199,15 +199,24 @@ For a positive likelihood, you can pass a likelihood layout to select
 `eval_log()` with a layout, quadLik computes the raw outputs for
 `eval()` from the same derivatives.
 
-Here `eval_log()` returns the conditional log likelihood in the first
-column. It differentiates with respect to the coefficients $\beta$.
-Append the score $s = X^\top(y - \mu)$ and the log Hessian
-$H = -X^\top \mathrm{diag}(\mu)X$ in column-major order.
+Compute only what the optimizer needs. For $p$ coefficients, choose a
+`quadLik::likelihood_outputs` layout and return one row per point.
 
-For adaptive quadrature, `log_integrand_grad()` and
-`log_integrand_hess()` differentiate with respect to the integration
-variables $u$ (the random effects). Use $Z$ in place of $X$ in both
-formulas.
+| Columns in `eval_log()`, in order          | `n_out()`     | Layout                   |
+|--------------------------------------------|---------------|--------------------------|
+| Log likelihood                             | `1`           | Either                   |
+| Log likelihood and score                   | `1 + p`       | `value_gradient`         |
+| Log likelihood, score and full log Hessian | `1 + p + p*p` | `value_gradient_hessian` |
+
+For an objective evaluation, return after the first column. For BFGS,
+stop after the score $s = X^\top(y - \mu)$. The example below also uses
+the log Hessian $H = -X^\top \mathrm{diag}(\mu)X$ in column-major order.
+Both derivatives are with respect to the coefficients $\beta$.
+
+Adaptive quadrature needs derivatives with respect to the integration
+point $u$ even when the optimizer requests only the value. In
+`log_integrand_grad_wrt_point()` and `log_integrand_hess_wrt_point()`,
+use $Z$ in place of $X$ in the two formulas.
 
 quadLik adds the Gaussian corrections before it exponentiates the log
 likelihood. It uses one scale for the value, gradient and Hessian across
@@ -275,7 +284,7 @@ protected:
       - log_factorial;
   }
 
-  quadLik::log_integrand_gradient log_integrand_grad(
+  quadLik::log_integrand_gradient log_integrand_grad_wrt_point(
       const arma::vec &u, quadLik::simple_mem_stack<double> &) const override {
     const arma::vec predictor = fixed + Z * u;
     const arma::vec mean = arma::exp(predictor);
@@ -283,7 +292,7 @@ protected:
             Z.t() * (y - mean)};
   }
 
-  arma::mat log_integrand_hess(
+  arma::mat log_integrand_hess_wrt_point(
       const arma::vec &u, quadLik::simple_mem_stack<double> &) const override {
     const arma::vec mean = arma::exp(fixed + Z * u);
     arma::mat weighted_Z = Z;
@@ -897,11 +906,15 @@ The function `second_moment()` returns 3, the expected squared norm of a
 three-dimensional standard normal vector.
 
 Use `quadLik::gaussian::rescale_problem` for a centered normal
-distribution with a covariance matrix. Use
-`quadLik::gaussian::rescale_shift_problem` to also supply a mean vector.
-To use `quadLik::gaussian::adaptive_problem`, implement the log
-integrand, its gradient, and its Hessian for the output that determines
-the adaptation.
+distribution. Use `quadLik::gaussian::rescale_shift_problem` to supply a
+mean vector too. With a fixed mean and covariance, either wrapper can
+pass through all the derivatives of your model. To add mean and
+covariance gradients with `rescale_shift_problem<true>`, select
+`value_gradient` for a log integrand. This wrapper does not compute
+Hessian entries for the mean and covariance.
+
+For `quadLik::gaussian::adaptive_problem`, supply the log integrand and
+its gradient and Hessian with respect to the integration point.
 
 ## Use the C++ headers in an R package
 
@@ -1055,8 +1068,10 @@ $b$ fixed and differentiate $\log f(u;b) = bu$ with respect to the
 integration variable $u$.
 
 - `log_integrand()` returns $bu$.
-- `log_integrand_grad()` returns $bu$ and writes the gradient $b$.
-- `log_integrand_hess()` writes the Hessian, which is zero here.
+- `log_integrand_grad_wrt_point()` returns $bu$ and writes the gradient
+  $b$.
+- `log_integrand_hess_wrt_point()` writes the Hessian, which is zero
+  here.
 
 All factors use the same $u$, so the product adds their gradients and
 Hessians with respect to $u$.
