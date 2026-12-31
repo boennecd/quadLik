@@ -11,28 +11,24 @@ constexpr auto gradient = likelihood_outputs::value_gradient;
 struct exponential final : arma_integrand {
   arma::vec b;
   bool second;
-  explicit exponential(arma::vec b, bool second = true) : b(b), second(second) {}
+  explicit exponential(arma::vec b, bool second = true)
+    : arma_integrand(second ? full : gradient), b(b), second(second) {}
   size_t n_vars() const override { return b.n_elem; }
   size_t n_out() const override { return 1 + b.n_elem + (second ? b.n_elem*b.n_elem : 0); }
-  arma::mat eval(arma::mat const &x, simple_mem_stack<double> &) const override {
-    arma::mat y(x.n_rows, n_out());
-    y.col(0) = arma::exp(x*b);
-    for(size_t j=0; j<n_vars(); ++j) {
-      y.col(1+j) = y.col(0) % x.col(j);
-      if(second)
-        for(size_t i=0; i<n_vars(); ++i)
-          y.col(1+n_vars()+i+j*n_vars()) = y.col(1+j) % x.col(i);
-    }
+  arma::mat eval_log(arma::mat const &x, simple_mem_stack<double> &) const override {
+    arma::mat y(x.n_rows, n_out(), arma::fill::zeros);
+    y.col(0) = x*b;
+    y.cols(1, n_vars()) = x;
     return y;
   }
   double log_integrand(arma::vec const &u, simple_mem_stack<double> &) const override {
     return arma::dot(b, u);
   }
-  log_integrand_gradient log_integrand_grad(
+  log_integrand_gradient log_integrand_grad_wrt_point(
       arma::vec const &u, simple_mem_stack<double> &) const override {
     return {arma::dot(b, u), b};
   }
-  arma::mat log_integrand_hess(arma::vec const &, simple_mem_stack<double> &) const override {
+  arma::mat log_integrand_hess_wrt_point(arma::vec const &, simple_mem_stack<double> &) const override {
     return arma::zeros<arma::mat>(n_vars(), n_vars());
   }
 };
@@ -44,32 +40,96 @@ struct normal_kernel final : arma_integrand {
   arma::vec w;
   bool second;
   normal_kernel(double a, arma::vec w, likelihood_outputs layout)
-    : a(a), w(w), second(layout == full) {}
+    : arma_integrand(layout), a(a), w(w), second(layout == full) {}
   size_t n_vars() const override { return w.n_elem; }
   size_t n_out() const override { return second ? 3 : 2; }
-  arma::mat eval(arma::mat const &x, simple_mem_stack<double> &) const override {
+  arma::mat eval_log(arma::mat const &x, simple_mem_stack<double> &) const override {
     arma::vec r = x*w - a;
     arma::mat out(x.n_rows, n_out());
-    out.col(0) = arma::exp(-.5 * arma::square(r));
-    out.col(1) = out.col(0) % r;
-    if(second) out.col(2) = out.col(0) % (arma::square(r) - 1.);
+    out.col(0) = -.5 * arma::square(r);
+    out.col(1) = r;
+    if(second) out.col(2).fill(-1.);
     return out;
   }
   double log_integrand(arma::vec const &u, simple_mem_stack<double> &) const override {
     double r = arma::dot(w, u) - a;
     return -.5*r*r;
   }
-  log_integrand_gradient log_integrand_grad(
+  log_integrand_gradient log_integrand_grad_wrt_point(
       arma::vec const &u, simple_mem_stack<double> &mem) const override {
     return {log_integrand(u, mem), (a - arma::dot(w, u))*w};
   }
-  arma::mat log_integrand_hess(arma::vec const &, simple_mem_stack<double> &) const override {
+  arma::mat log_integrand_hess_wrt_point(arma::vec const &, simple_mem_stack<double> &) const override {
     return -w*w.t();
   }
 };
 }
 
 context("Joint likelihood derivatives") {
+  test_that("the constructor selects the callback independently of the result scale") {
+    struct both final : integrand {
+      mutable bool raw_called = false, log_called = false;
+      explicit both(std::optional<likelihood_outputs> layout) : integrand(layout) {}
+      size_t n_vars() const override { return 1; }
+      size_t n_out() const override { return 1; }
+      void eval(double const *, size_t n, double *out, simple_mem_stack<double> &) const override {
+        raw_called = true;
+        std::fill_n(out, n, 2.);
+      }
+      void eval_log(double const *, size_t n, double *out, simple_mem_stack<double> &) const override {
+        log_called = true;
+        std::fill_n(out, n, std::log(2.));
+      }
+    };
+    simple_mem_stack<double> mem;
+    for(bool use_log : {false, true}) {
+      both term(use_log ? std::optional{gradient} : std::nullopt);
+      expect_true(std::abs(integrate(hermite{3}, term, mem)[0] - 2.) < 1e-14);
+      expect_true(std::abs(log_likelihood(hermite{3}, term, mem, 1)[0] - std::log(2.)) < 1e-14);
+      expect_true(term.log_called == use_log);
+      expect_true(term.raw_called != use_log);
+    }
+  }
+
+  test_that("saved log batches give raw masses and scores at transformed points") {
+    simple_mem_stack<double> mem;
+    arma::mat S{{.8, .2}, {.2, .5}};
+    exponential term({.7, -.4});
+    rescale_problem scaled(S, term, full);
+    adaptive_problem adapted(scaled, mem);
+    auto check = [&](auto rule, integrand const &problem) {
+      auto value = integrate_with_contributions(rule, problem, mem, 0, 5);
+      auto score = integrate_with_contributions(rule, problem, mem, 1, 5);
+      auto raw = integrate(rule, problem, mem, 5);
+      expect_true(arma::abs(value.sums - arma::vec(raw)).max() < 1e-14);
+      expect_true(std::abs(arma::accu(value.mass) - raw[0]) < 1e-12);
+      expect_true(std::abs(arma::accu(score.mass) - raw[1]) < 1e-12);
+      // The first log score is the first coordinate in the original model.
+      expect_true(arma::abs(score.mass - value.points.col(0) % value.mass).max() < 1e-12);
+    };
+    check(hermite{7}, scaled);
+    check(genz_keister_cached{7}, scaled);
+    check(genz_keister{7}, adapted);
+  }
+
+  test_that("an initial zero batch keeps its saved coordinates and mass") {
+    struct zero_at_origin final : arma_integrand {
+      zero_at_origin() : arma_integrand(gradient) {}
+      size_t n_vars() const override { return 1; }
+      size_t n_out() const override { return 1; }
+      arma::mat eval_log(arma::mat const &x, simple_mem_stack<double> &) const override {
+        return arma::log(arma::square(x));
+      }
+    };
+    simple_mem_stack<double> mem;
+    auto saved = integrate_with_contributions(genz_keister{2}, zero_at_origin{}, mem, 0, 1);
+    expect_true(saved.points[0] == 0.);
+    expect_true(saved.mass[0] == 0.);
+    expect_true(std::abs(arma::accu(saved.mass) - 1.) < 1e-12);
+    auto log = log_likelihood(genz_keister{2}, zero_at_origin{}, mem, 1, 1);
+    expect_true(std::abs(log[0]) < 1e-12);
+  }
+
   test_that("products and covariance give every block in parameter order") {
     simple_mem_stack<double> mem;
     arma::mat S{{.8, .2}, {.2, .5}};
@@ -249,40 +309,81 @@ context("Joint likelihood derivatives") {
     expect_true(result.passed());
   }
 
-  test_that("three factors include mixed derivatives even at a zero") {
+  test_that("genuine zeros with nonzero derivatives use ordinary evaluation") {
     struct linear final : integrand {
-      double value;
-      bool second;
-      linear(double x, bool second): value(x), second(second) {}
       size_t n_vars() const override { return 1; }
-      size_t n_out() const override { return second ? 3 : 2; }
-      void eval(double const *, size_t n, double *out, simple_mem_stack<double> &) const override {
-        std::fill_n(out, n, value);
+      size_t n_out() const override { return 2; }
+      void eval(double const *x, size_t n, double *out, simple_mem_stack<double> &) const override {
+        std::copy_n(x, n, out);
         std::fill_n(out+n, n, 1.);
-        if(second) std::fill_n(out+2*n, n, 0.);
       }
-    };
+    } term;
     simple_mem_stack<double> mem;
-    auto evaluate = [&](double x, double y, likelihood_outputs layout) {
-      linear f(x, layout == full), g(y, layout == full), h(3., layout == full);
-      integrands::likelihood_product product({&f,&g,&h}, layout);
-      std::vector<double> raw(product.n_out());
-      double point = 0.;
-      product.eval(&point, 1, raw.data(), mem);
-      return raw;
-    };
-    std::vector<double> const expected{0., 0.,6.,0., 0.,3.,0., 3.,0.,2., 0.,2.,0.};
-    expect_true(evaluate(2., 0., full) == expected);
-    for(auto layout : {gradient, full}) {
-      auto zero = evaluate(2., 0., layout);
-      expect_true(std::equal(expected.begin(), expected.begin()+4, zero.begin()));
-      // The product underflows, but two gradient entries are representable.
-      double const tiny = 1e-200;
-      auto small = evaluate(tiny, tiny, layout);
-      expect_true(small[0] == 0.);
-      expect_true(small[1] == 3*tiny);
-      expect_true(small[2] == 3*tiny);
+    auto raw = integrate(hermite{3}, term, mem);
+    expect_true(std::abs(raw[0]) < 1e-15);
+    expect_true(std::abs(raw[1]-1.) < 1e-15);
+    CATCH_REQUIRE_THROWS_AS(integrands::likelihood_product({&term}), std::invalid_argument);
+  }
+
+  test_that("saved masses stay on the raw scale across widely separated log values") {
+    struct tail final : integrand {
+      tail() : integrand(full) {}
+      size_t n_vars() const override { return 2; }
+      size_t n_out() const override { return 3; }
+      void eval_log(double const *x, size_t n, double *out, simple_mem_stack<double> &) const override {
+        for(size_t k = 0; k < n; ++k) {
+          out[k] = x[k] < 0 ? -700. : 700.;
+          out[k+n] = x[k] < 0 ? 2. : 0.;
+          out[k+2*n] = 0.;
+        }
+      }
+    } term;
+    simple_mem_stack<double> mem;
+    // Keep the small raw derivatives even though exp(-700 - 700) is zero.
+    auto raw = integrate(hermite{2}, term, mem);
+    expect_true(std::abs(raw[1]/std::exp(-700.) - 1.) < 1e-12);
+    expect_true(std::abs(raw[2]/std::exp(-700.) - 2.) < 1e-12);
+    std::vector<double> x(8), mass(4);
+    for(size_t column : {0, 1, 2}) {
+      save_contributions save(column, x, mass);
+      for(bool log : {false, true}) {
+        if(log) log_likelihood(hermite{2}, term, mem, 1, save);
+        else integrate(hermite{2}, term, mem, save);
+        for(size_t k = 0; k < mass.size(); ++k)
+          if(x[k] < 0) {
+            double const ref = .25*std::exp(-700.)*(1u << column);
+            expect_true(std::abs(mass[k]/ref - 1.) < 1e-12);
+          }
+      }
     }
+  }
+
+  test_that("covariance scaling preserves gradient post-processing in a product") {
+    // At unit variance the Gaussian score is (x^2 - 1)/2.
+    // Accumulate the second moment and finish the score after integration.
+    struct moment final : integrand {
+      moment() : integrand(gradient) {}
+      size_t n_vars() const override { return 1; }
+      size_t n_out() const override { return 2; }
+      void eval_log(double const *x, size_t n, double *out, simple_mem_stack<double> &) const override {
+        for(size_t i = 0; i < n; ++i) {
+          out[i] = 0.;
+          out[i+n] = x[i]*x[i];
+        }
+      }
+      void post_process(double *out, simple_mem_stack<double> &) const override {
+        out[1] = (out[1] - out[0])/2;
+      }
+    } model;
+    simple_mem_stack<double> mem;
+    integrands::likelihood_product product({&model});
+    auto value = integrate(hermite{3}, product, mem);
+    expect_true(std::abs(value[0]-1.) < 1e-14);
+    expect_true(std::abs(value[1]) < 1e-14);
+
+    rescale_problem outer(arma::eye<arma::mat>(1,1), product, gradient);
+    auto log = log_likelihood(hermite{3}, outer, mem, 2);
+    for(double entry : log) expect_true(std::abs(entry) < 1e-14);
   }
 
   test_that("opposite factor scales preserve all three log scores") {
@@ -306,7 +407,7 @@ context("Joint likelihood derivatives") {
   test_that("three exponential factors give every gradient and Hessian entry") {
     // exp(b*u) twice and exp(-b*u) once give exp(b*u).
     simple_mem_stack<double> mem;
-    double const b = .25;
+    double const b = 511.5 * std::log(2.) / 4;
     arma::mat const points = arma::vec{4., 0., -5.};
     for(auto layout : {gradient, full}) {
       exponential a({b}, layout == full), c({-b}, layout == full);
@@ -320,6 +421,179 @@ context("Joint likelihood derivatives") {
         }
       }
     }
+  }
+
+  test_that("the exact Gaussian shift cancels an overflowing likelihood before scaling") {
+    struct tilt final : integrand {
+      double a;
+      explicit tilt(double a) : integrand(full), a(a) {}
+      size_t n_vars() const override { return 1; }
+      size_t n_out() const override { return 3; }
+      void eval_log(double const *u, size_t n, double *out,
+                    simple_mem_stack<double> &) const override {
+        for(size_t i = 0; i < n; ++i) {
+          out[i] = a*u[i] - .5*a*a;
+          out[i+n] = u[i] - a;
+          out[i+2*n] = -1.;
+        }
+      }
+    };
+    // Use the exact transform u = a + x independently of mode convergence.
+    struct shifted final : integrand {
+      tilt term;
+      explicit shifted(double a) : integrand(full), term(a) {}
+      size_t n_vars() const override { return 1; }
+      size_t n_out() const override { return 3; }
+      void eval_log(double const *x, size_t n, double *out,
+                    simple_mem_stack<double> &mem) const override {
+        gaussian::detail::adaptive_batch(term, arma::vec{term.a}, arma::eye<arma::mat>(1,1),
+                                         0., x, n, out, mem);
+      }
+    };
+    simple_mem_stack<double> mem;
+    for(double a : {0., 40.}) {
+      auto raw = integrate(hermite{3}, shifted(a), mem);
+      expect_true(std::abs(raw[0]-1.) < 1e-12);
+      expect_true(std::abs(raw[1]) < 1e-12);
+      expect_true(std::abs(raw[2]) < 1e-12);
+    }
+    // Exercise the fitted transform as well. E[exp(a U)] = exp(a^2/2).
+    exponential f({40.});
+    adaptive_problem adapted(f, mem);
+    auto result = log_likelihood(hermite{3}, adapted, mem, 1);
+    expect_true(std::abs(result[0]-800.) < 1e-12);
+    expect_true(std::abs(result[1]-40.) < 1e-12);
+    expect_true(std::abs(result[2]-1.) < 1e-12);
+  }
+
+  test_that("ordinary and log batches agree for a correlated adaptive transform") {
+    struct ordinary final : integrand {
+      size_t n_vars() const override { return 2; }
+      size_t n_out() const override { return 2; }
+      void eval(double const *u, size_t n, double *out, simple_mem_stack<double> &) const override {
+        for(size_t i = 0; i < n; ++i) {
+          double const r = .4*u[i] - .25*u[i+n] - .3;
+          out[i] = std::exp(-.5*r*r);
+          out[i+n] = r*out[i];
+        }
+      }
+    } raw;
+    simple_mem_stack<double> mem;
+    normal_kernel term(.3, {.4,-.25}, gradient);
+    arma::vec const mu{.25, -.1};
+    arma::mat const C{{.7, .2}, {0., 1.3}};
+    arma::mat const x{{.2,-1.}, {.5,.3}, {0.,0.}};
+    double const jacobian = std::log(.7*1.3);
+    arma::mat expected(3,2), actual(3,2);
+    gaussian::detail::adaptive_batch(raw, mu, C, jacobian, x.memptr(), 3, expected.memptr(), mem);
+    gaussian::detail::adaptive_batch(term, mu, C, jacobian, x.memptr(), 3, actual.memptr(), mem);
+    likelihood_detail::exponentiate(actual.memptr(), 3, 2, gradient);
+    expect_true(arma::abs(actual - expected).max() < 1e-14);
+    arma::mat u = x*C;
+    u.each_row() += mu.t();
+    for(size_t i = 0; i < 3; ++i) {
+      double const r = arma::dot(u.row(i), term.w) - term.a;
+      double const v = arma::det(C)*std::exp(.5*(arma::dot(x.row(i), x.row(i)) -
+        arma::dot(u.row(i), u.row(i)) - r*r));
+      expect_true(std::abs(actual(i,0)-v) < 1e-14);
+      expect_true(std::abs(actual(i,1)-v*r) < 1e-14);
+    }
+  }
+
+  test_that("the fixed reference ratio cancels before either exponential") {
+    simple_mem_stack<double> mem;
+    arma::mat const T(1,1,arma::fill::value(.5)), S(1,1,arma::fill::ones);
+    double const x = 40.;
+    // At u=40 the factor is exp(800) and the ratio is sqrt(2)*exp(-800).
+    // For N(0,T), the variance score is (u^2/T^2 - 1/T)/2.
+    double const score = 3199., curvature = -12798.;
+    for(auto layout : {gradient, full}) {
+      exponential term({20.}, layout == full);
+      rescale_problem model(T, term, layout, S);
+      std::vector<double> result(model.n_out());
+      model.eval(&x, 1, result.data(), mem);
+      double const expected[]{1., x, score, x*x, x*score, x*score, score*score+curvature};
+      for(size_t j = 0; j < result.size(); ++j)
+        expect_true(std::abs(result[j]/expected[j] - std::sqrt(2.)) < 1e-12);
+    }
+  }
+
+  test_that("a value-only log model can supply all covariance derivatives") {
+    simple_mem_stack<double> mem;
+    arma::vec eta{0.}, weights{1000.};
+    arma::mat M(1,1,arma::fill::zeros), S(1,1,arma::fill::ones);
+    expected_survival_term<false> survival(eta, weights, M);
+    rescale_problem model(S, survival, full);
+    auto result = log_likelihood(hermite{3}, model, mem, 1);
+    expect_true(std::abs(result[0]+1000.) < 1e-12);
+    expect_true(std::abs(result[1]) < 1e-12);
+    expect_true(std::abs(result[2]) < 1e-12);
+  }
+
+  test_that("the log scale follows every output across batches and signed weights") {
+    simple_mem_stack<double> mem;
+    // The survival factor is exp(-1000) at every node. The remaining
+    // Gaussian moment has log value b'b/2, score b and identity Hessian.
+    arma::vec eta{0.}, weights{1000.};
+    arma::mat M(1,2,arma::fill::zeros);
+    expected_survival_term<false> survival(eta, weights, M);
+    exponential term({.4, -.25});
+    integrands::likelihood_product product({&term, &survival}, full);
+    expect_true(check_adaptive_derivatives(product, {{0.,0.}, {.5,-.4}}, mem).passed());
+    adaptive_problem adapted(product, mem);
+    arma::vec const expected{-1000. + arma::dot(term.b, term.b)/2, .4, -.25, 1., 0., 0., 1.};
+    auto verify = [&](integrand const &problem, auto rule) {
+      for(size_t batch : {3, 1024}) {
+        auto log = log_likelihood(rule, problem, mem, 2, batch);
+        expect_true(arma::abs(arma::vec(log) - expected).max() < 1e-11);
+        auto raw = integrate(rule, problem, mem, batch);
+        for(double value : raw) expect_true(value == 0.);
+      }
+    };
+    verify(product, hermite{12});
+    verify(adapted, hermite{12});
+    verify(product, genz_keister_cached{10});
+    verify(adapted, genz_keister_cached{5});
+  }
+
+  test_that("extreme logit predictors give finite mode derivatives") {
+    arma::mat eta(2,1,arma::fill::value(1000.));
+    arma::uvec y{1};
+    mixed_mult_logit_term<true> term(eta, y);
+    simple_mem_stack<double> mem;
+    double const point[]{0., 0.};
+    double g[2], h[4];
+    expect_true(std::abs(term.log_integrand(point, mem)+std::log(2.)) < 1e-14);
+    expect_true(std::abs(term.log_integrand_grad_wrt_point(point, g, mem)+std::log(2.)) < 1e-14);
+    term.log_integrand_hess_wrt_point(point, h, mem);
+    expect_true((g[0] == .5 && g[1] == -.5));
+    expect_true((h[0] == -.25 && h[1] == .25 && h[2] == .25 && h[3] == -.25));
+    expect_true(check_adaptive_derivatives(term, {{0.,0.},{.1,-.2}}, mem).passed());
+    eta.fill(1e20);
+    expect_true(check_adaptive_derivatives(term, {{0.,0.},{.1,-.2}}, mem).passed());
+  }
+
+  test_that("large offsets and effects preserve small logit differences") {
+    arma::mat eta(2, 1);
+    eta(0,0) = 1e20;
+    eta(1,0) = 1.;
+    arma::uvec y{2};
+    mixed_mult_logit_term<true> term(eta, y);
+    simple_mem_stack<double> mem;
+    // The three logits, including the reference, are 0, 0 and 1.
+    double const point[]{-1e20, 0.};
+    double const p = std::exp(1.) / (2. + std::exp(1.));
+    double out[3];
+    term.eval(point, 1, out, mem);
+    expect_true(std::abs(out[0] - p) < 1e-14);
+    expect_true(std::abs(out[1] + p*(1.-p)/2.) < 1e-14);
+    expect_true(std::abs(out[2] - p*(1.-p)) < 1e-14);
+    expect_true(std::abs(term.log_integrand(point, mem) - std::log(p)) < 1e-14);
+
+    // Both sums round to 1e20, but category 2 has a logit one unit higher.
+    double const large[]{0., 1e20};
+    term.eval(large, 1, out, mem);
+    expect_true(std::abs(out[0] - 1./(1.+std::exp(-1.))) < 1e-14);
   }
 
   test_that("gradient and Hessian layouts use the same unique covariance entries") {

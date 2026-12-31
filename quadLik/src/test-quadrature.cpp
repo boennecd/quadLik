@@ -2,6 +2,7 @@
 #include <quadLik/gaussian/hermite.h>
 #include <quadLik/gaussian/transform.h>
 #include <quadLik/quadrature.h>
+#include <quadLik/likelihood.h>
 #include <quadLik/quadrature-armadillo.h>
 #include <quadLik/gaussian/derivative-check.h>
 #include <testthat.h>
@@ -11,11 +12,14 @@ using namespace quadLik;
 
 namespace {
 constexpr size_t n_vars{3};
+// Add the random intercept means to the predictors once per outcome.
+arma::vec const mu{-0.408, -0.863, -0.36};
 arma::mat const eta1
 {
   ([]{
     arma::mat out{-0.231792563572526, 0.539682839997113, -0.00460151582956314, 0.435237016528845, 0.983812189660966, -0.239929641131312};
     out.reshape(n_vars, 2);
+    out.each_col() += mu;
     return out;
   })()
 };
@@ -24,6 +28,7 @@ arma::mat const eta2
   ([]{
     arma::mat out{0.554890442639589, 0.869410462211818, -0.575714957434684, 0.303347532171756, -0.748889808077365, -0.465558662544936};
     out.reshape(n_vars, 2);
+    out.each_col() += mu;
     return out;
   })()
 };
@@ -35,7 +40,6 @@ arma::mat const Sigma
     return out;
   })()
 };
-arma::vec const mu{-0.408, -0.863, -0.36};
 arma::uvec const which_cat1{0, 1},
                  which_cat2{2, 3};
 
@@ -50,12 +54,12 @@ arma::uvec const which_cat1{0, 1},
  */
 
 context("Likelihood products and Gaussian transformations") {
-  test_that("shifted mixed logit passes the adaptive GHQ derivative check") {
+  test_that("mixed logit with offsets passes the adaptive GHQ derivative check") {
     simple_mem_stack<double> mem;
     mixed_mult_logit_term<false> logit1(eta1, which_cat1),
                                  logit2(eta2, which_cat2);
     integrands::likelihood_product combined({&logit1, &logit2});
-    gaussian::rescale_shift_problem<false> problem(Sigma, mu, combined);
+    gaussian::rescale_problem problem(Sigma, combined);
 
     std::vector<double> const point{0.185962568968534, 0.452962242998183, -0.259155992884189};
     // Independent R reference for the shifted log likelihood.
@@ -65,7 +69,7 @@ context("Likelihood products and Gaussian transformations") {
     expect_true(result.passed());
   }
 
-  test_that("eval works and so does the gradient") {
+  test_that("predictor offsets recover the mean gradient in mixed logit") {
     /*
      brute_ests <- apply(mvtnorm::rmvnorm(1e5, mean = m, sigma = Sigma), 1L, \(u){
      exp_lp <- exp(eta + u)
@@ -109,7 +113,7 @@ context("Likelihood products and Gaussian transformations") {
                                    logit_term2(eta2, which_cat2);
 
       integrands::likelihood_product prob_comb({&logit_term1, &logit_term2});
-      gaussian::rescale_shift_problem<false> prob(Sigma, mu, prob_comb);
+      gaussian::rescale_problem prob(Sigma, prob_comb);
       gaussian::adaptive_problem prob_adap(prob, mem);
 
       auto res = integrate(dat, prob_adap, mem);
@@ -121,22 +125,27 @@ context("Likelihood products and Gaussian transformations") {
                                 logit_term2(eta2, which_cat2);
 
     integrands::likelihood_product prob_comb({&logit_term1, &logit_term2});
-    gaussian::rescale_shift_problem<true> prob(Sigma, mu, prob_comb);
+    gaussian::rescale_problem prob(Sigma, prob_comb, likelihood_outputs::value_gradient);
     gaussian::adaptive_problem prob_adap(prob, mem);
 
     auto res = integrate(dat, prob_adap, mem);
 
     size_t const n_grad = std::distance(std::begin(true_gr), std::end(true_gr));
-    expect_true(res.size() == 1 + n_grad);
-
-    size_t const fixef_shift{logit_term1.n_out() + logit_term2.n_out()};
+    size_t const n_eta = eta1.n_elem + eta2.n_elem;
+    CATCH_REQUIRE(res.size() == 1 + n_grad - n_vars);
     expect_true(std::abs(res[0] - true_fn) < eps_fn);
-    for(size_t i = 0; i < fixef_shift; ++i)
-      expect_true
-      (std::abs(res[i + 1] - true_gr[i]) < 1e-4 * std::abs(true_gr[i]));
-    for(size_t i = fixef_shift; i < n_grad; ++i)
-      expect_true
-      (std::abs(res[i + 1] - true_gr[i]) < 1e-3 * std::abs(true_gr[i]));
+    for(size_t i = 0; i < n_eta; ++i)
+      expect_true(std::abs(res[1+i] - true_gr[i]) < 1e-4 * std::abs(true_gr[i]));
+
+    // Each mean contributes to the same category in all four outcomes.
+    arma::mat const d_eta(res.data() + 1, n_vars, n_eta / n_vars);
+    arma::vec const d_mu = arma::sum(d_eta, 1);
+    for(size_t j = 0; j < n_vars; ++j) {
+      double const ref = true_gr[n_eta+j];
+      expect_true(std::abs(d_mu[j] - ref) < 1e-3 * std::abs(ref));
+    }
+    for(size_t i = n_eta + n_vars; i < n_grad; ++i)
+      expect_true(std::abs(res[1+i-n_vars] - true_gr[i]) < 1e-3 * std::abs(true_gr[i]));
   }
 
 }
@@ -144,7 +153,8 @@ context("Likelihood products and Gaussian transformations") {
 namespace downstream {
 struct point_rule { double point; };
 
-inline void integrate_rule(double *out, point_rule rule, quadLik::integrand const &f,
+template<class T>
+inline void integrate_rule(T *out, point_rule rule, quadLik::integrand const &f,
                            quadLik::simple_mem_stack<double> &mem) {
   f.eval(&rule.point, 1, out, mem);
   f.post_process(out, mem);
@@ -159,8 +169,12 @@ inline void integrate_rule(double *out, simpson, quadLik::integrand const &f,
   if(f.n_vars() != 1 || f.n_out() != 1)
     throw std::invalid_argument("Expected a scalar function of one variable");
   double const x[]{0., .5, 1.}, w[]{1./6, 4./6, 1./6};
-  double values[3];
-  writer.eval(x, 3, values, mem, w);
+  quadLik::simple_mem_stack<double>::scope scratch(mem);
+  double *values = mem.get(3 * f.n_out());
+  {
+    quadLik::simple_mem_stack<double>::scope callback(mem);
+    writer.eval(x, 3, values, mem, w);
+  }
   *out = std::inner_product(values, values + 3, w, 0.);
   f.post_process(out, mem);
 }
@@ -191,6 +205,10 @@ context("Downstream integration rules") {
     expect_true(arma::approx_equal(saved.points, arma::vec(x), "absdiff", 0.));
     expect_true(arma::approx_equal(saved.mass, arma::vec(mass), "absdiff", 0.));
     expect_true(saved.sums[0] == result[0]);
+    std::fill(mass.begin(), mass.end(), 0.);
+    auto log_value = quadLik::log_likelihood(rule, f, mem, 1, quadLik::save_contributions(0, x, mass));
+    expect_true(std::abs(log_value[0] - std::log(result[0])) < 1e-14);
+    expect_true(mass == std::vector<double>({0., 1./6, 1./6}));
   }
 
   test_that("dispatch finds the rule and protects the caller's workspace") {
@@ -209,6 +227,8 @@ context("Downstream integration rules") {
     *sentinel = 7.;
     auto const result = quadLik::integrate(downstream::point_rule{3.}, f, mem);
     expect_true(result[0] == 3.);
+    auto const log = quadLik::log_likelihood(downstream::point_rule{3.}, f, mem, 1);
+    expect_true(log[0] == std::log(3.));
     expect_true(*sentinel == 7.);
   }
 }

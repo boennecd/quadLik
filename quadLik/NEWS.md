@@ -2,6 +2,22 @@
 
 This is the first release of quadLik.
 
+* The C++ wrapper `rescale_shift_problem` has been removed. For a Gaussian
+  mean `m`, use `rescale_problem` and evaluate your model at `m + v` for
+  each centered random effect vector `v`.
+* For positive likelihoods, return the log likelihood in `eval_log()`.
+  Add the score and then the full log Hessian only as needed.
+  Use the same callback for each factor in
+  `likelihood_product`. The Gaussian rules combine the log contributions
+  before exponentiation. Call `log_likelihood()` with the rule to keep
+  the result on the log scale when the raw likelihood is too small.
+* For adaptive quadrature, use `log_integrand_grad_wrt_point()` and
+  `log_integrand_hess_wrt_point()` for derivatives with respect to the
+  integration variables.
+* `check_parameter_derivatives()` checks `eval_log()` directly at the
+  supplied points for a log layout. Return `log_likelihood()` from
+  `integrate_at` to check the marginal log likelihood and its derivatives.
+* Mixed multinomial logit terms support large finite predictors.
 * In C++, use `quadLik::n_points()` to size your buffers. Pass
   `quadLik::save_contributions()` to `quadLik::integrate()` to save the
   transformed points and their weighted contributions to one output.
