@@ -210,11 +210,14 @@ to select `eval_log()`. You can implement both callbacks. If you supply
 only `eval_log()` with a layout, quadLik computes the raw outputs for
 `eval()` from the same derivatives.
 
-Here we return the conditional log likelihood in the first column of `eval_log()`.
-For derivatives, append the score $s = X^\top(y - \mu)$ and
+Here `eval_log()` returns the conditional log likelihood in the first column.
+It differentiates with respect to the coefficients $\beta$. Append the
+score $s = X^\top(y - \mu)$ and
 the log Hessian $H = -X^\top \mathrm{diag}(\mu)X$ in column-major order.
-The adaptive callbacks differentiate with respect to $u$. They use the
-same residuals and means, with $Z$ in place of $X$ in both formulas.
+
+For adaptive quadrature, `log_integrand_grad()` and `log_integrand_hess()`
+differentiate with respect to the integration variables $u$ (the random
+effects). Use $Z$ in place of $X$ in both formulas.
 
 quadLik adds the Gaussian corrections before it exponentiates the log likelihood.
 It uses one scale for the value, gradient and Hessian across all batches.
@@ -967,7 +970,8 @@ problem, workspace)` in its own C++ namespace and use the same integrand.
 Use the same interface for one likelihood and for each factor in a product.
 The Poisson example shows the Armadillo interface. Here is a pointer
 callback for one factor $f(u;b) = \exp(bu)$ with a scalar parameter $b$.
-Its score is $u$ and its log Hessian is zero.
+At each node, `eval_log()` holds $u$ fixed and differentiates $bu$ with
+respect to $b$. The score is $u$ and the log Hessian is zero.
 
 ```cpp
 struct factor final : quadLik::integrand {
@@ -988,9 +992,18 @@ struct factor final : quadLik::integrand {
 ```
 
 For fixed GHQ, pass one factor directly or combine several with
-`likelihood_product`. The product adds log likelihoods and concatenates
-scores. It places each log Hessian on the diagonal. The outer product
-of the scores supplies the mixed derivatives of the likelihood.
+`likelihood_product`. At each node, the product adds the log likelihoods
+and concatenates the scores in factor order.
+
+For factors with separate parameters, the Hessian of the log likelihood
+is block diagonal. Each diagonal block contains one factor's full log
+Hessian, including its off-diagonal entries. The blocks between factors
+are zero.
+
+The likelihood itself can have nonzero mixed derivatives. For the two
+factors below, each score is $u$. The mixed derivative of their product
+$L$ with respect to the two parameters is $L u^2$.
+
 To estimate the covariance matrix `S`, use the same layout in
 `rescale_problem`.
 
@@ -1015,9 +1028,16 @@ of conditional parameters to `log_likelihood()`.
 For shared coefficients, apply the chain rule to the combined gradient
 and Hessian. The installed agent guide shows how to check these derivatives.
 
-For adaptation, also implement `log_integrand()`, `log_integrand_grad()`
-and `log_integrand_hess()` in each factor. Differentiate with respect to
-the integration variables. The product adds these contributions.
+For adaptive GHQ, implement three more callbacks in each factor.
+Hold $b$ fixed and differentiate $\log f(u;b) = bu$ with respect to
+the integration variable $u$.
+
+- `log_integrand()` returns $bu$.
+- `log_integrand_grad()` returns $bu$ and writes the gradient $b$.
+- `log_integrand_hess()` writes the Hessian, which is zero here.
+
+All factors use the same $u$, so the product adds their gradients
+and Hessians with respect to $u$.
 
 Supply the conditional model only. The ordinary covariance transform needs
 no density ratio. The fixed-reference transform adds the log density ratio.

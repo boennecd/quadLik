@@ -145,7 +145,8 @@ class arma_integrand : public integrand {
 protected:
   using integrand::integrand;
 
-  /// Return an n_points by n_out() matrix of log likelihoods and log derivatives.
+  /// Return an n_points by n_out() matrix of log likelihoods and their
+  /// derivatives with respect to the model parameters.
   virtual arma::mat eval_log(arma::mat const &, simple_mem_stack<double> &) const {
     throw std::logic_error("Supply eval_log() for a log likelihood");
   }
@@ -165,13 +166,15 @@ protected:
     throw std::runtime_error("Log integrand is unavailable");
   }
 
-  /// Return the log integrand value and a gradient of length n_vars().
+  /// Return the log integrand and its gradient with respect to the integration
+  /// variables. The gradient has length n_vars().
   virtual log_integrand_gradient log_integrand_grad(
       arma::vec const &, simple_mem_stack<double> &) const {
     throw std::runtime_error("Log integrand gradient is unavailable");
   }
 
-  /// Return an n_vars() by n_vars() Hessian.
+  /// Return the n_vars() by n_vars() Hessian of the log integrand with
+  /// respect to the integration variables.
   virtual arma::mat log_integrand_hess(arma::vec const &,
                                       simple_mem_stack<double> &) const {
     throw std::runtime_error("Log integrand Hessian is unavailable");

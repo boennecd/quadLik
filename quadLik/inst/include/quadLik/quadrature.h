@@ -60,17 +60,15 @@ public:
     (double const *points, size_t const n_points, double * __restrict__ outs,
      simple_mem_stack<double> &mem) const;
 
-  /// evaluates log g_i for the element chosen for the adaptive method
+  /// Return log g_i at one point for adaptive quadrature.
   virtual double log_integrand
     (double const *point, simple_mem_stack<double> &mem) const {
     throw std::runtime_error("not implemented");
     return 0;
   }
 
-  /**
-   * evaluates log g_i and the gradient for the element chosen for the adaptive
-   * method
-   */
+  /// Return log g_i and write its gradient with respect to the integration
+  /// variables to grad. Hold the model parameters fixed.
   virtual double log_integrand_grad
     (double const *point, double * __restrict__ grad,
      simple_mem_stack<double> &mem) const {
@@ -78,7 +76,7 @@ public:
     return 0;
   }
 
-  /// evaluates the Hessian of log g_i
+  /// Write the Hessian of log g_i with respect to the integration variables to hess.
   virtual void log_integrand_hess
     (double const *point, double *hess,
      simple_mem_stack<double> &mem) const {

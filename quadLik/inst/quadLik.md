@@ -199,11 +199,14 @@ For a positive likelihood, you can pass a likelihood layout to select
 `eval_log()` with a layout, quadLik computes the raw outputs for
 `eval()` from the same derivatives.
 
-Here we return the conditional log likelihood in the first column of
-`eval_log()`. For derivatives, append the score $s = X^\top(y - \mu)$
-and the log Hessian $H = -X^\top \mathrm{diag}(\mu)X$ in column-major
-order. The adaptive callbacks differentiate with respect to $u$. They
-use the same residuals and means, with $Z$ in place of $X$ in both
+Here `eval_log()` returns the conditional log likelihood in the first
+column. It differentiates with respect to the coefficients $\beta$.
+Append the score $s = X^\top(y - \mu)$ and the log Hessian
+$H = -X^\top \mathrm{diag}(\mu)X$ in column-major order.
+
+For adaptive quadrature, `log_integrand_grad()` and
+`log_integrand_hess()` differentiate with respect to the integration
+variables $u$ (the random effects). Use $Z$ in place of $X$ in both
 formulas.
 
 quadLik adds the Gaussian corrections before it exponentiates the log
@@ -492,7 +495,7 @@ checks
 timing[["elapsed"]]
 ```
 
-    ## [1] 1.958
+    ## [1] 2.121
 
 Each row shows the results for one coefficient vector. The last number
 gives the elapsed time in seconds for all six checks. If a check fails,
@@ -613,7 +616,7 @@ data.frame(reference, refinement_gap = abs(reference - reference_check),
 ```
 
     ##     reference refinement_gap monte_carlo        mc_se difference_in_se
-    ## 1 0.003905018   2.081668e-17 0.003903462 3.130707e-06       -0.4970456
+    ## 1 0.003905018   2.602085e-17 0.003903462 3.130707e-06       -0.4970456
 
 The two million independent draws check the scale of the reference. The
 Monte Carlo uncertainty exceeds the differences between the most
@@ -731,8 +734,8 @@ data.frame(rule = c("Tensor", "Genz–Keister"), order_or_level = c(order, level
 ```
 
     ##           rule order_or_level points max_gradient_error median_us
-    ## 1       Tensor              6   7776       9.992947e-08  2816.058
-    ## 2 Genz–Keister              7   2033       4.850810e-08   753.300
+    ## 1       Tensor              6   7776       9.992947e-08  1631.686
+    ## 2 Genz–Keister              7   2033       4.850810e-08   444.801
 
 Both rules meet the gradient target. Genz–Keister visits 2,033 points
 per call and tensor visits 7,776. At this accuracy, Genz–Keister was 3.7
@@ -985,7 +988,9 @@ and use the same integrand.
 Use the same interface for one likelihood and for each factor in a
 product. The Poisson example shows the Armadillo interface. Here is a
 pointer callback for one factor $f(u;b) = \exp(bu)$ with a scalar
-parameter $b$. Its score is $u$ and its log Hessian is zero.
+parameter $b$. At each node, `eval_log()` holds $u$ fixed and
+differentiates $bu$ with respect to $b$. The score is $u$ and the log
+Hessian is zero.
 
 ``` cpp
 struct factor final : quadLik::integrand {
@@ -1006,10 +1011,20 @@ struct factor final : quadLik::integrand {
 ```
 
 For fixed GHQ, pass one factor directly or combine several with
-`likelihood_product`. The product adds log likelihoods and concatenates
-scores. It places each log Hessian on the diagonal. The outer product of
-the scores supplies the mixed derivatives of the likelihood. To estimate
-the covariance matrix `S`, use the same layout in `rescale_problem`.
+`likelihood_product`. At each node, the product adds the log likelihoods
+and concatenates the scores in factor order.
+
+For factors with separate parameters, the Hessian of the log likelihood
+is block diagonal. Each diagonal block contains one factor’s full log
+Hessian, including its off-diagonal entries. The blocks between factors
+are zero.
+
+The likelihood itself can have nonzero mixed derivatives. For the two
+factors below, each score is $u$. The mixed derivative of their product
+$L$ with respect to the two parameters is $L u^2$.
+
+To estimate the covariance matrix `S`, use the same layout in
+`rescale_problem`.
 
 ``` cpp
 using namespace quadLik::gaussian;
@@ -1033,9 +1048,16 @@ For shared coefficients, apply the chain rule to the combined gradient
 and Hessian. The installed agent guide shows how to check these
 derivatives.
 
-For adaptation, also implement `log_integrand()`, `log_integrand_grad()`
-and `log_integrand_hess()` in each factor. Differentiate with respect to
-the integration variables. The product adds these contributions.
+For adaptive GHQ, implement three more callbacks in each factor. Hold
+$b$ fixed and differentiate $\log f(u;b) = bu$ with respect to the
+integration variable $u$.
+
+- `log_integrand()` returns $bu$.
+- `log_integrand_grad()` returns $bu$ and writes the gradient $b$.
+- `log_integrand_hess()` writes the Hessian, which is zero here.
+
+All factors use the same $u$, so the product adds their gradients and
+Hessians with respect to $u$.
 
 Supply the conditional model only. The ordinary covariance transform
 needs no density ratio. The fixed-reference transform adds the log
