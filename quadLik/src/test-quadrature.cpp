@@ -169,8 +169,12 @@ inline void integrate_rule(double *out, simpson, quadLik::integrand const &f,
   if(f.n_vars() != 1 || f.n_out() != 1)
     throw std::invalid_argument("Expected a scalar function of one variable");
   double const x[]{0., .5, 1.}, w[]{1./6, 4./6, 1./6};
-  double values[3];
-  writer.eval(x, 3, values, mem, w);
+  quadLik::simple_mem_stack<double>::scope scratch(mem);
+  double *values = mem.get(3 * f.n_out());
+  {
+    quadLik::simple_mem_stack<double>::scope callback(mem);
+    writer.eval(x, 3, values, mem, w);
+  }
   *out = std::inner_product(values, values + 3, w, 0.);
   f.post_process(out, mem);
 }
