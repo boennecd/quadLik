@@ -84,9 +84,7 @@ context("Integrated likelihood derivatives") {
 
     // Gaussian wrappers preserve the raw-only callback contract.
     arma::mat S(1,1,arma::fill::ones);
-    arma::vec m(1,arma::fill::zeros);
     gaussian::rescale_problem scaled(S, term);
-    gaussian::rescale_shift_problem<> shifted(S, m, term);
     auto check_raw_only = [&](integrand const &problem) {
       std::vector<double> point(problem.n_vars()), out(problem.n_out());
       CATCH_REQUIRE_THROWS_AS(problem.eval_log(point.data(), 1, out.data(), mem),
@@ -94,7 +92,6 @@ context("Integrated likelihood derivatives") {
     };
     check_raw_only(adapted);
     check_raw_only(scaled);
-    check_raw_only(shifted);
   }
 
   test_that("the two checks report different derivatives for each layout and rule") {

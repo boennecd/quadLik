@@ -151,7 +151,7 @@ You can reuse them after you finish with the results.
 
 - Read coordinate j of point i from `saved.points(i, j)` or
   `points[i + j*n]`. These are the coordinates the model received after
-  any adaptation, scaling and shift.
+  adaptation and covariance scaling, before any offset you add in the model.
 - `mass[i]` includes the rule weight and all corrections to the selected
   output. Its sum over i gives the raw integral before `post_process()`.
   Even with a log layout, each saved mass must fit on the raw scale.
@@ -243,6 +243,12 @@ the workspace as it allocates and releases temporary buffers. Sharing
 one workspace between concurrent calls can corrupt those buffers.
 
 ## Estimate the coefficients and covariance together
+
+For `u ~ N(m, S)`, use `rescale_problem` with `v = u - m`. In a predictor
+`eta + Z u`, add the fixed offset `Z m` to `eta` if `Z` and `m` are known.
+The contribution to the score for `m` is `Z'` times the score for `eta`.
+If `Z` depends on parameters, differentiate the offset too.
+For a general integrand, evaluate `f(m + v)` in all callbacks.
 
 A single conditional model can estimate all covariance entries across
 independent clusters if the data distinguish the random effects.

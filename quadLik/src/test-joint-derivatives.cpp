@@ -94,11 +94,9 @@ context("Joint likelihood derivatives") {
   test_that("saved log batches give raw masses and scores at transformed points") {
     simple_mem_stack<double> mem;
     arma::mat S{{.8, .2}, {.2, .5}};
-    arma::vec m{.3, -.1};
     exponential term({.7, -.4});
     rescale_problem scaled(S, term, full);
     adaptive_problem adapted(scaled, mem);
-    rescale_shift_problem<> shifted(S, m, term);
     auto check = [&](auto rule, integrand const &problem) {
       auto value = integrate_with_contributions(rule, problem, mem, 0, 5);
       auto score = integrate_with_contributions(rule, problem, mem, 1, 5);
@@ -109,7 +107,7 @@ context("Joint likelihood derivatives") {
       // The first log score is the first coordinate in the original model.
       expect_true(arma::abs(score.mass - value.points.col(0) % value.mass).max() < 1e-12);
     };
-    check(hermite{7}, shifted);
+    check(hermite{7}, scaled);
     check(genz_keister_cached{7}, scaled);
     check(genz_keister{7}, adapted);
   }
@@ -360,21 +358,31 @@ context("Joint likelihood derivatives") {
     }
   }
 
-  test_that("a product preserves the Gaussian mean and covariance scores") {
+  test_that("covariance scaling preserves gradient post-processing in a product") {
+    // At unit variance the Gaussian score is (x^2 - 1)/2.
+    // Accumulate the second moment and finish the score after integration.
+    struct moment final : integrand {
+      moment() : integrand(gradient) {}
+      size_t n_vars() const override { return 1; }
+      size_t n_out() const override { return 2; }
+      void eval_log(double const *x, size_t n, double *out, simple_mem_stack<double> &) const override {
+        for(size_t i = 0; i < n; ++i) {
+          out[i] = 0.;
+          out[i+n] = x[i]*x[i];
+        }
+      }
+      void post_process(double *out, simple_mem_stack<double> &) const override {
+        out[1] = (out[1] - out[0])/2;
+      }
+    } model;
     simple_mem_stack<double> mem;
-    arma::vec eta{0.}, weights{0.}, m{.1};
-    arma::mat M(1,1,arma::fill::zeros), S(1,1,arma::fill::value(.5));
-    expected_survival_term<false> constant(eta, weights, M);
-    rescale_shift_problem<true> model(S, m, constant);
     integrands::likelihood_product product({&model});
     auto value = integrate(hermite{3}, product, mem);
     expect_true(std::abs(value[0]-1.) < 1e-14);
     expect_true(std::abs(value[1]) < 1e-14);
-    expect_true(std::abs(value[2]) < 1e-14);
 
-    // At identity the inner moment still needs conversion to a covariance score.
     rescale_problem outer(arma::eye<arma::mat>(1,1), product, gradient);
-    auto log = log_likelihood(hermite{3}, outer, mem, 3);
+    auto log = log_likelihood(hermite{3}, outer, mem, 2);
     for(double entry : log) expect_true(std::abs(entry) < 1e-14);
   }
 

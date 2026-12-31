@@ -894,11 +894,9 @@ The function `second_moment()` returns 3, the expected squared norm of a
 three-dimensional standard normal vector.
 
 Use `quadLik::gaussian::rescale_problem` for a centered normal distribution.
-Use `quadLik::gaussian::rescale_shift_problem` to supply a mean vector too.
-With a fixed mean and covariance, either wrapper can pass through all
-the derivatives of your model. To add mean and covariance gradients with
-`rescale_shift_problem<true>`, select `value_gradient` for a log integrand.
-This wrapper does not compute Hessian entries for the mean and covariance.
+For a nonzero mean $m$, write $u = m + v$ and integrate over the centered
+variable $v$. For example, a predictor $\eta + Zu$ becomes
+$(\eta + Zm) + Zv$.
 
 For `quadLik::gaussian::adaptive_problem`, supply the log integrand and
 its gradient and Hessian with respect to the integration point.

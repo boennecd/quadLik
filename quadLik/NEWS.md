@@ -2,6 +2,9 @@
 
 This is the first release of quadLik.
 
+* The C++ wrapper `rescale_shift_problem` has been removed. For a Gaussian
+  mean `m`, use `rescale_problem` and evaluate your model at `m + v` for
+  each centered random effect vector `v`.
 * For positive likelihoods, return the log likelihood in `eval_log()`.
   Add the score and then the full log Hessian only as needed.
   Use the same callback for each factor in

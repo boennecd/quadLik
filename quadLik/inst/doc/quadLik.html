@@ -1149,13 +1149,8 @@ to integrate.</p>
 <p>The function <code>second_moment()</code> returns 3, the expected
 squared norm of a three-dimensional standard normal vector.</p>
 <p>Use <code>quadLik::gaussian::rescale_problem</code> for a centered
-normal distribution. Use
-<code>quadLik::gaussian::rescale_shift_problem</code> to supply a mean
-vector too. With a fixed mean and covariance, either wrapper can pass
-through all the derivatives of your model. To add mean and covariance
-gradients with <code>rescale_shift_problem&lt;true&gt;</code>, select
-<code>value_gradient</code> for a log integrand. This wrapper does not
-compute Hessian entries for the mean and covariance.</p>
+normal distribution. For a nonzero mean <span class="math inline">\(m\)</span>, write <span class="math inline">\(u =
+m + v\)</span> and integrate over the centered variable <span class="math inline">\(v\)</span>. For example, a predictor <span class="math inline">\(\eta + Zu\)</span> becomes <span class="math inline">\((\eta + Zm) + Zv\)</span>.</p>
 <p>For <code>quadLik::gaussian::adaptive_problem</code>, supply the log
 integrand and its gradient and Hessian with respect to the integration
 point.</p>
