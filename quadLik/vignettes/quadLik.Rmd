@@ -995,14 +995,16 @@ For fixed GHQ, pass one factor directly or combine several with
 `likelihood_product`. At each node, the product adds the log likelihoods
 and concatenates the scores in factor order.
 
-For factors with separate parameters, the Hessian of the log likelihood
-is block diagonal. Each diagonal block contains one factor's full log
-Hessian, including its off-diagonal entries. The blocks between factors
-are zero.
+At fixed $u$, the conditional log Hessian is block diagonal if the
+factors have separate parameters. Each diagonal block contains one
+factor's full log Hessian, including its off-diagonal entries. The
+blocks between factors are zero.
 
 The likelihood itself can have nonzero mixed derivatives. For the two
 factors below, each score is $u$. The mixed derivative of their product
-$L$ with respect to the two parameters is $L u^2$.
+$L$ with respect to the two parameters is $L u^2$. After integration,
+the marginal log likelihood can also have nonzero mixed derivatives
+because the factors share the same random effect.
 
 To estimate the covariance matrix `S`, use the same layout in
 `rescale_problem`.

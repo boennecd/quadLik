@@ -495,7 +495,7 @@ checks
 timing[["elapsed"]]
 ```
 
-    ## [1] 2.121
+    ## [1] 1.655
 
 Each row shows the results for one coefficient vector. The last number
 gives the elapsed time in seconds for all six checks. If a check fails,
@@ -734,11 +734,11 @@ data.frame(rule = c("Tensor", "Genz–Keister"), order_or_level = c(order, level
 ```
 
     ##           rule order_or_level points max_gradient_error median_us
-    ## 1       Tensor              6   7776       9.992947e-08  1631.686
-    ## 2 Genz–Keister              7   2033       4.850810e-08   444.801
+    ## 1       Tensor              6   7776       9.992947e-08  1768.219
+    ## 2 Genz–Keister              7   2033       4.850810e-08   425.282
 
 Both rules meet the gradient target. Genz–Keister visits 2,033 points
-per call and tensor visits 7,776. At this accuracy, Genz–Keister was 3.7
+per call and tensor visits 7,776. At this accuracy, Genz–Keister was 4.2
 times as fast in this run. The [five-model
 benchmark](https://github.com/boennecd/quadLik/blob/main/quadLik/benchmark/README.md) also compares other orders and
 includes grid construction.
@@ -1014,14 +1014,16 @@ For fixed GHQ, pass one factor directly or combine several with
 `likelihood_product`. At each node, the product adds the log likelihoods
 and concatenates the scores in factor order.
 
-For factors with separate parameters, the Hessian of the log likelihood
-is block diagonal. Each diagonal block contains one factor’s full log
-Hessian, including its off-diagonal entries. The blocks between factors
-are zero.
+At fixed $u$, the conditional log Hessian is block diagonal if the
+factors have separate parameters. Each diagonal block contains one
+factor’s full log Hessian, including its off-diagonal entries. The
+blocks between factors are zero.
 
 The likelihood itself can have nonzero mixed derivatives. For the two
 factors below, each score is $u$. The mixed derivative of their product
-$L$ with respect to the two parameters is $L u^2$.
+$L$ with respect to the two parameters is $L u^2$. After integration,
+the marginal log likelihood can also have nonzero mixed derivatives
+because the factors share the same random effect.
 
 To estimate the covariance matrix `S`, use the same layout in
 `rescale_problem`.
