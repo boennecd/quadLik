@@ -313,6 +313,12 @@ context("Joint likelihood derivatives") {
     copy_only factor({.2}, false);
     integrands::likelihood_product product(factor, factor);
     integrands::likelihood_product copied(product);
+    auto mixed = [] {
+      copy_only first({.2}, false);
+      integrands::likelihood_product pair(first, move_only({.2}, false));
+      return pair;
+    }();
+    rescale_problem moved(S, std::move(mixed), gradient);
     rescale_problem scaled(S, factor, gradient);
     adaptive_model adapted(factor, mem);
     factor.b[0] = .3;
@@ -321,6 +327,7 @@ context("Joint likelihood derivatives") {
       return integrate(hermite{12}, problem, mem)[0];
     };
     expect_true(std::abs(value(copied) - std::exp(.08)) < 1e-13);
+    expect_true(std::abs(value(moved) - std::exp(.08)) < 1e-13);
     for(auto model : std::array<integrand const *,2>{&scaled, &adapted})
       expect_true(std::abs(value(*model) - std::exp(.02)) < 1e-13);
     expect_true(std::abs(value(borrowed) - std::exp(.045)) < 1e-13);

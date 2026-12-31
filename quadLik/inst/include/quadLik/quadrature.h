@@ -357,7 +357,10 @@ inline integrand const &as_integrand(integrand const &&) = delete;
 // Visit the current members in parameter order. No addresses survive a move.
 template<class... Factors>
 struct factor_list {
-  std::tuple<Factors...> values;
+  // When moving the tuple, copy a factor that explicitly deletes its move
+  // constructor. A const rvalue selects its copy constructor instead.
+  std::tuple<std::conditional_t<std::is_move_constructible_v<Factors>,
+                                Factors, Factors const>...> values;
   std::array<size_t, sizeof...(Factors)> counts;
 
   template<class... Args>
@@ -433,8 +436,8 @@ public:
   template<class... Args>
   likelihood_product(likelihood_outputs layout, Args&&... values);
 
-  size_t n_vars() const { return v_n_vars; }
-  size_t n_out() const { return v_n_out; }
+  size_t n_vars() const override { return v_n_vars; }
+  size_t n_out() const override { return v_n_out; }
 
   void eval_log(double const *, size_t, double * __restrict__,
                 simple_mem_stack<double> &) const override;
