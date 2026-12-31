@@ -2,16 +2,17 @@
 #include <quadLik/core.h>
 #include <cmath>
 
-// f(u; b) = 2 + b*u. A term with one parameter has three outputs.
-struct linear_factor final : quadLik::integrand {
+// f(u; b) = exp(b*u). A term with one parameter has three outputs.
+struct exponential_factor final : quadLik::integrand {
   double b;
-  explicit linear_factor(double b): b(b) {}
+  explicit exponential_factor(double b)
+    : integrand(quadLik::likelihood_outputs::value_gradient_hessian), b(b) {}
   size_t n_vars() const override { return 1; }
   size_t n_out() const override { return 3; }
-  void eval(double const *x, size_t n, double *out,
+  void eval_log(double const *x, size_t n, double *out,
             quadLik::simple_mem_stack<double> &) const override {
     for(size_t i = 0; i < n; ++i) {
-      out[i] = 2 + b*x[i];
+      out[i] = b*x[i];
       out[i+n] = x[i];
       out[i+2*n] = 0;
     }
@@ -21,20 +22,20 @@ struct linear_factor final : quadLik::integrand {
 int main() {
   using namespace quadLik;
   simple_mem_stack<double> mem;
-  // The integrated product is 4 + a*b*S for variance S.
-  linear_factor first(.25), second(.5);
+  // The integrated product is exp((a+b)^2*S/2) for variance S.
+  exponential_factor first(.25), second(.5);
   constexpr auto layout = likelihood_outputs::value_gradient_hessian;
   integrands::likelihood_product product({&first, &second}, layout);
   gaussian::rescale_problem joint(arma::eye<arma::mat>(1,1), product, layout);
-  auto const actual = integrate(gaussian::hermite{4}, joint, mem);
-  std::vector<double> const expected{4.125, .5, .25, .125,
-                                    0, 1, .5, 1, 0, .25, .5, .25, 0};
+  auto const actual = log_likelihood(gaussian::hermite{16}, joint, mem, 3);
+  std::vector<double> const expected{0.28125, .75, .75, .28125,
+                                    1, 1, .75, 1, 1, .75, .75, .75, 0};
   if(actual.size() != expected.size()) return 1;
   for(size_t i = 0; i < expected.size(); ++i)
     if(!(std::abs(actual[i] - expected[i]) < 1e-12)) return 1;
 
-  // Fixed quadrature needs only eval(). This factor has no log callbacks.
-  auto make_factor = [](std::vector<double> const &x) { return linear_factor(x[0]); };
+  // Fixed quadrature needs no mode callbacks.
+  auto make_factor = [](std::vector<double> const &x) { return exponential_factor(x[0]); };
   auto integrate_at = [&](integrand const &f) { return integrate(gaussian::hermite{4}, f, mem); };
   if(!gaussian::check_parameter_derivatives(
        make_factor, integrate_at, layout, {.25}, mem).passed()) return 1;

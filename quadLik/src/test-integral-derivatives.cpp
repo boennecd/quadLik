@@ -28,12 +28,12 @@ struct exponential_term final : integrand {
     return theta[0] * x[0] + (p > 1 ? theta[1] * x[0] * x[0] : 0.)
       + (p > 2 ? theta[2] : 0.);
   }
-  double log_integrand_grad(double const *x, double *g,
-                            simple_mem_stack<double> &mem) const override {
+  double log_integrand_grad_wrt_point(double const *x, double *g,
+                                      simple_mem_stack<double> &mem) const override {
     g[0] = theta[0] + (p > 1 ? 2 * theta[1] * x[0] : 0.);
     return log_integrand(x, mem);
   }
-  void log_integrand_hess(double const *, double *h, simple_mem_stack<double> &) const override {
+  void log_integrand_hess_wrt_point(double const *, double *h, simple_mem_stack<double> &) const override {
     h[0] = (p > 1 ? 2 * theta[1] : 0.) + (corrupt ? .2 : 0);
   }
   void eval(double const *x, size_t n, double *out, simple_mem_stack<double> &mem) const override {
@@ -81,6 +81,17 @@ context("Integrated likelihood derivatives") {
     check(term);
     gaussian::adaptive_problem adapted(term, mem);
     check(adapted);
+
+    // Gaussian wrappers preserve the raw-only callback contract.
+    arma::mat S(1,1,arma::fill::ones);
+    gaussian::rescale_problem scaled(S, term);
+    auto check_raw_only = [&](integrand const &problem) {
+      std::vector<double> point(problem.n_vars()), out(problem.n_out());
+      CATCH_REQUIRE_THROWS_AS(problem.eval_log(point.data(), 1, out.data(), mem),
+                              std::logic_error);
+    };
+    check_raw_only(adapted);
+    check_raw_only(scaled);
   }
 
   test_that("the two checks report different derivatives for each layout and rule") {
@@ -164,6 +175,57 @@ context("Integrated likelihood derivatives") {
       make_problem, integrate_at, layout::value_gradient_hessian, theta, mem));
     check(gaussian::check_parameter_derivatives(
       make_problem, integrate_at, layout::value_gradient_hessian, theta, mem, {{-.4}, {.7}}));
+  }
+
+  test_that("the checker detects wrong log scores and Hessians below the raw range") {
+    struct log_term final : integrand {
+      double theta;
+      bool corrupt;
+      log_term(double theta, likelihood_outputs layout, bool corrupt)
+        : integrand(layout), theta(theta), corrupt(corrupt) {}
+      size_t n_vars() const override { return 1; }
+      size_t n_out() const override { return log_layout() == layout::value_gradient ? 2 : 3; }
+      void eval_log(double const *x, size_t n, double *out, simple_mem_stack<double> &) const override {
+        for(size_t i = 0; i < n; ++i) {
+          double const r = x[i] - theta;
+          out[i] = -1000. - .5*r*r;
+          out[i+n] = r + (corrupt ? .5 : 0.);
+          if(n_out() == 3) out[i+2*n] = corrupt ? -2. : -1.;
+        }
+      }
+    };
+    simple_mem_stack<double> mem;
+    auto const grid = gaussian::make_genz_keister_grid(1, 10);
+    for(auto outputs : {layout::value_gradient, layout::value_gradient_hessian}) {
+      bool corrupt = false;
+      auto make = [&](std::vector<double> const &x) { return log_term(x[0], outputs, corrupt); };
+      auto integrate_at = [&](integrand const &problem) {
+        return log_likelihood(grid, problem, mem, 1);
+      };
+      auto check = [&]() {
+        // A larger initial step keeps second differences at -1000 above roundoff.
+        return gaussian::check_parameter_derivatives(
+          make, integrate_at, outputs, {.25}, mem, {{.75}}, 1e-7, 1e-6, .0625);
+      };
+      expect_true(check().passed());
+      // Saved masses can underflow while the marginal log likelihood stays finite.
+      std::vector<double> x(grid.n_points()), mass(grid.n_points(), 1.);
+      auto term = make({.25});
+      auto saved = log_likelihood(grid, term, mem, 1, save_contributions(0, x, mass));
+      expect_true(saved == integrate_at(term));
+      expect_true(std::all_of(mass.begin(), mass.end(), [](double v){ return v == 0.; }));
+      corrupt = true;
+      auto const failed = check().failures;
+      for(auto where : {source::parameter_integrand, source::integral}) {
+        auto detected = [&](unsigned order) {
+          return std::any_of(failed.begin(), failed.end(), [&](auto const &f) {
+            return f.source == where && f.order == order && f.component == 0;
+          });
+        };
+        expect_true(detected(1));
+        if(outputs == layout::value_gradient_hessian) expect_true(detected(2));
+      }
+    }
   }
 
   test_that("the checker rejects missing blocks and invalid parameters") {

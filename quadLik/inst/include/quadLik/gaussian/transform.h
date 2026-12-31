@@ -45,15 +45,16 @@ public:
   /// x and u are column-major n by n_vars() matrices with one node per row.
   /// Write log|det L| + (x'x - u'u)/2 per node to log_weights[n].
   /// Supply three disjoint buffers. No quadrature weights are included.
-  /// If you call apply() inside eval(), also override eval_with_points()
-  /// to save u with the supplied stride. The default saves x before eval().
+  /// If you call apply() inside a callback, also override eval_with_points()
+  /// to save u with the supplied stride. The default saves x first.
   void apply(double const *x, size_t n, double *u, double *log_weights) const;
 };
 
 /**
- * Borrow the integrand and own the transform. Multiply every output of
- * eval() by the Jacobian and normal density ratio. For log-scale evaluation,
- * use adaptive_transform::apply() directly instead.
+ * Borrow the integrand and own the transform. For ordinary batches, multiply
+ * every output by the Jacobian and normal density ratio. For log batches,
+ * add the log correction only to the log likelihood. The quadrature rule
+ * scales the result and combines it with the score and log Hessian.
  */
 class adaptive_problem final : public integrand {
   integrand const &problem;
@@ -94,8 +95,14 @@ public:
   size_t n_vars() const override { return mapping.n_vars(); }
   size_t n_out() const override { return v_n_out; }
 
-  void eval(double const *x, size_t n, double *out,
+  void eval(double const *x, size_t n, double * __restrict__ out,
             simple_mem_stack<double> &mem) const override {
+    if(log_layout()) return integrand::eval(x, n, out, mem);
+    eval_impl<false>(x, n, out, mem, nullptr, 0);
+  }
+  void eval_log(double const *x, size_t n, double * __restrict__ out,
+                simple_mem_stack<double> &mem) const override {
+    if(!log_layout()) return integrand::eval_log(x, n, out, mem);
     eval_impl<false>(x, n, out, mem, nullptr, 0);
   }
   void eval_with_points(double const *x, size_t n, double *out,
@@ -111,10 +118,10 @@ public:
  * Evaluate a conditional model under N(0, Sigma). The two-argument
  * constructor forwards all outputs and post-processing of the inner model.
  * Supply a likelihood layout to append the unique covariance parameters
- * in lower-triangle column order. The inner eval() must return raw values,
- * gradients and (for the Hessian layout) full column-major Hessians.
+ * in lower-triangle column order. The inner model supplies log derivatives
+ * in eval_log() or ordinary derivatives in eval().
  *
- * With a gradient and no reference, eval() stores weighted second moments.
+ * For ordinary gradients without a reference, eval() stores weighted second moments.
  * integrate() calls post_process() to convert them to covariance derivatives.
  * The Hessian and fixed-reference paths compute all derivatives at each node.
  *
@@ -134,7 +141,7 @@ class rescale_problem final : public integrand {
   void prepare_scores(arma::mat const &S, arma::mat const &reference);
   double *rescale(double const *, simple_mem_stack<double> &) const;
   double log_ratio(double const *, size_t, double *gradient = nullptr) const;
-  template<bool Hessian>
+  template<bool Hessian, bool Log>
   void eval_derivatives(double const *, size_t, double *, simple_mem_stack<double> &) const;
 
   template<bool Save>
@@ -155,8 +162,14 @@ public:
     if(!d) throw std::logic_error("Specify a likelihood layout to count parameters");
     return d;
   }
-  void eval(double const *x, size_t n, double *out,
+  void eval(double const *x, size_t n, double * __restrict__ out,
             simple_mem_stack<double> &mem) const override {
+    if(log_layout()) return integrand::eval(x, n, out, mem);
+    eval_impl<false>(x, n, out, mem, nullptr, 0);
+  }
+  void eval_log(double const *x, size_t n, double * __restrict__ out,
+                simple_mem_stack<double> &mem) const override {
+    if(!log_layout()) return integrand::eval_log(x, n, out, mem);
     eval_impl<false>(x, n, out, mem, nullptr, 0);
   }
   void eval_with_points(double const *x, size_t n, double *out,
@@ -165,70 +178,11 @@ public:
     eval_impl<true>(x, n, out, mem, saved, stride);
   }
   double log_integrand(double const *, simple_mem_stack<double> &) const override;
-  double log_integrand_grad(double const *, double *, simple_mem_stack<double> &) const override;
-  void log_integrand_hess(double const *, double *, simple_mem_stack<double> &) const override;
+  double log_integrand_grad_wrt_point(
+    double const *, double *, simple_mem_stack<double> &) const override;
+  void log_integrand_hess_wrt_point(
+    double const *, double *, simple_mem_stack<double> &) const override;
   void post_process(double *, simple_mem_stack<double> &) const override;
-};
-
-/**
- * With comp_grad, append the mean gradient, then unique covariance
- * derivatives in lower-triangle column order. The integral is
- *
- *   A = int phi(x; m, Sigma)g(x) dx = int phi(x)g(C.x + m) dx
- *
- * The derivatives are w.r.t. Sigma and m. The derivatives for m are first.
- * This requires that we compute
- *
- *   int x phi(x)g(C.x + m)dx
- */
-template<bool comp_grad = false>
-class rescale_shift_problem final : public integrand  {
-  arma::vec const &m;
-  arma::mat const Sigma_chol;
-  integrand const &inner_problem;
-
-  size_t const v_n_vars = Sigma_chol.n_cols,
-    n_out_inner{inner_problem.n_out()},
-    v_n_out{comp_grad ? n_out_inner + v_n_vars + v_n_vars * (v_n_vars + 1) / 2
-                      : n_out_inner};
-
-  double * rescale_center
-    (double const *point, simple_mem_stack<double> &mem) const;
-
-  template<bool Save>
-  void eval_impl(double const *, size_t, double *, simple_mem_stack<double> &,
-                 double *, size_t) const;
-
-public:
-  rescale_shift_problem
-    (arma::mat const &Sigma, arma::vec const &m,
-     integrand const &inner_problem);
-
-  size_t n_vars() const override { return v_n_vars; }
-  size_t n_out() const override { return v_n_out; }
-
-  void eval(double const *x, size_t n, double *out,
-            simple_mem_stack<double> &mem) const override {
-    eval_impl<false>(x, n, out, mem, nullptr, 0);
-  }
-  void eval_with_points(double const *x, size_t n, double *out,
-                        simple_mem_stack<double> &mem,
-                        double *saved, size_t stride) const override {
-    eval_impl<true>(x, n, out, mem, saved, stride);
-  }
-
-  double log_integrand
-    (double const *point, simple_mem_stack<double> &mem) const override;
-
-  double log_integrand_grad
-    (double const *point, double * __restrict__ grad,
-     simple_mem_stack<double> &mem) const override;
-
-  void log_integrand_hess
-    (double const *point, double *hess,
-     simple_mem_stack<double> &mem) const override;
-
-  void post_process(double *res, simple_mem_stack<double> &mem) const override;
 };
 
 } // namespace quadLik::gaussian

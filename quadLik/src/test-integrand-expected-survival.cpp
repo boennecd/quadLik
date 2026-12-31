@@ -49,7 +49,7 @@ context("expected_survival_term works as expected") {
     simple_mem_stack<double> mem;
     expected_survival_term<false> value(eta, weights, design);
     expected_survival_term<true> gradient(eta, weights, design);
-    std::vector<double> out(n, -1.), deriv(n * gradient.n_out(), -1.);
+    std::vector<double> out(n * value.n_out(), -1.), deriv(n * gradient.n_out(), -1.);
     value.eval(points, n, out.data(), mem);
     gradient.eval(points, n, deriv.data(), mem);
 

@@ -94,7 +94,7 @@ inline void visit_tensor_batches(hermite_rule_view const &ghq_data_in, size_t n_
 // Include at least one full axis. As before, only include another axis
 // if the resulting number of rows is strictly below the target size.
 template<class Writer = std::nullptr_t>
-inline void integrate_rule(double * __restrict__ res, hermite_rule_view const &rule,
+inline void integrate_rule(likelihood_detail::rule_output res, hermite_rule_view const &rule,
                            integrand const &problem, simple_mem_stack<double> &mem,
                            size_t target_size = default_batch_size, Writer writer = nullptr) {
   auto const n_out = problem.n_out();
@@ -102,17 +102,17 @@ inline void integrate_rule(double * __restrict__ res, hermite_rule_view const &r
   auto const n_vars = problem.n_vars();
   if(rule.n_nodes == 0 || n_vars == 0)
     throw std::invalid_argument("Supply at least one node and one variable");
-  std::fill_n(res, n_out, 0.);
+  quadLik::detail::batch_accumulator sum(res, problem);
   detail::visit_tensor_batches(rule, n_vars, n_out, mem, target_size,
     [&](double const *points, double const *weights, size_t n, double *outs) {
-      quadLik::detail::accumulate_batch(res, n_out, outs, n, points, weights, problem, mem, writer);
+      sum.add(outs, n, points, weights, mem, writer);
     });
-  problem.post_process(res, mem);
+  sum.finish(mem);
 }
 
 } // namespace detail
 
-inline void integrate_rule(double *out, prepared_hermite const &rule,
+inline void integrate_rule(likelihood_detail::rule_output out, prepared_hermite const &rule,
                            integrand const &problem, simple_mem_stack<double> &mem,
                            std::size_t target_size = default_batch_size) {
   detail::integrate_rule(out, {rule.nodes, rule.weights, rule.n_nodes},
@@ -141,7 +141,7 @@ inline size_t rule_point_count(prepared_hermite const &rule, size_t dimension) {
   return rule_point_count(hermite{static_cast<int>(rule.n_nodes)}, dimension);
 }
 
-inline void integrate_rule(double *out, prepared_hermite const &rule,
+inline void integrate_rule(likelihood_detail::rule_output out, prepared_hermite const &rule,
                            integrand const &problem, simple_mem_stack<double> &mem,
                            contribution_writer &writer, size_t target_size = default_batch_size) {
   if(!target_size || target_size > std::numeric_limits<int>::max() ||
@@ -155,18 +155,23 @@ inline void integrate_rule(double *out, prepared_hermite const &rule,
                          problem, mem, target_size, &writer);
 }
 
-inline void integrate_rule(double *out, hermite rule,
+inline void integrate_rule(likelihood_detail::rule_output out, hermite rule,
                            integrand const &problem, simple_mem_stack<double> &mem,
                            std::size_t target_size = default_batch_size) {
   integrate_rule(out, hermite_rule(rule.order), problem, mem, target_size);
 }
 
-inline void integrate_rule(double *out, hermite rule,
+inline void integrate_rule(likelihood_detail::rule_output out, hermite rule,
                            integrand const &problem, simple_mem_stack<double> &mem,
                            contribution_writer &writer, size_t target_size = default_batch_size) {
   integrate_rule(out, hermite_rule(rule.order), problem, mem, writer, target_size);
 }
 
 } // namespace quadLik::gaussian
+
+namespace quadLik::likelihood_detail {
+template<> inline constexpr bool returns_log_scale<gaussian::hermite> = true;
+template<> inline constexpr bool returns_log_scale<gaussian::prepared_hermite> = true;
+}
 
 #endif
