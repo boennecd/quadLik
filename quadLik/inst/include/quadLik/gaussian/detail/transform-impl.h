@@ -43,9 +43,7 @@ inline void mode_problem::hess(double const *val, double *out){
 template<class Model>
 template<class T>
 inline adaptive_model<Model>::adaptive_model
-  (T &&inner, simple_mem_stack<double> &mem,
-   double const rel_eps, PSQN::psqn_uint const max_it, double const c1,
-   double const c2, double const gr_tol):
+  (T &&inner, simple_mem_stack<double> &mem, adaptive_options const &options):
   model(std::forward<T>(inner)) {
     log_outputs = problem().log_layout();
     // attempt to find the mode
@@ -56,8 +54,8 @@ inline adaptive_model<Model>::adaptive_model
     double *bfgs_mem{mem.get(PSQN::bfgs_n_wmem(n_vars()))};
 
     auto res = PSQN::bfgs
-      (my_mode_problem, mu.memptr(), bfgs_mem, rel_eps, max_it, c1, c2, 0L,
-       gr_tol);
+      (my_mode_problem, mu.memptr(), bfgs_mem, options.rel_eps, options.max_it,
+       options.c1, options.c2, 0L, options.gr_tol);
 
     bool succeeded = res.info == PSQN::info_code::converged;
     if(succeeded){

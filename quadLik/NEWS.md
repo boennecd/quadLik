@@ -6,6 +6,9 @@ This is the first release of quadLik.
   You can return a model from a factory and integrate it later.
   Pass factors directly to `likelihood_product(layout, first, second)`.
   Use `std::cref` to borrow a live model explicitly.
+* To customize the mode search, set the fields you need in
+  `quadLik::gaussian::adaptive_options` and pass the object as the third
+  argument to `adaptive_model`. Omit it to use the defaults.
 * You can also use `std::cref` to borrow individual Armadillo inputs
   in the survival, mixed logit and Weibull terms. Moving a term into
   a Gaussian wrapper preserves these references.

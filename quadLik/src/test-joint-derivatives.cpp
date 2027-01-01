@@ -72,6 +72,24 @@ struct normal_kernel final : arma_integrand {
 }
 
 context("Joint likelihood derivatives") {
+  test_that("adaptive options control the mode search for each model") {
+    simple_mem_stack<double> mem;
+    exponential term({.5});
+    adaptive_model defaults(term, mem);
+    adaptive_options options;
+    adaptive_model explicit_defaults(std::cref(term), mem, options);
+    options.max_it = 0;
+    adaptive_model limited(term, mem, options);
+
+    // One node is at the mode after adaptation and at zero on fallback.
+    auto value = [&](integrand const &problem) {
+      return integrate(hermite{1}, problem, mem)[0];
+    };
+    expect_true(std::abs(value(defaults) - std::exp(.125)) < 1e-12);
+    expect_true(value(explicit_defaults) == value(defaults));
+    expect_true(value(limited) == value(term));
+  }
+
   test_that("the constructor selects the callback independently of the result scale") {
     struct both final : integrand {
       mutable bool raw_called = false, log_called = false;

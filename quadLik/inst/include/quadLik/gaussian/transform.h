@@ -34,6 +34,16 @@ public:
   void hess(double const *val, double *out);
 };
 
+/// Settings for the BFGS mode search in adaptive_model.
+/// Set only the fields you need before constructing the model.
+struct adaptive_options {
+  double rel_eps = 1e-6;           ///< Relative tolerance for the objective.
+  PSQN::psqn_uint max_it = 1000;  ///< Maximum number of iterations.
+  double c1 = 1e-4;                ///< Wolfe sufficient decrease threshold.
+  double c2 = .9;                  ///< Wolfe curvature threshold.
+  double gr_tol = -1;              ///< Gradient norm tolerance. Negative disables the check.
+};
+
 /**
  * Takes the integral
  *
@@ -74,10 +84,8 @@ class adaptive_model final : public integrand {
 
 public:
   template<class T>
-  adaptive_model
-    (T &&problem, simple_mem_stack<double> &mem,
-     double const rel_eps = 1e-6, PSQN::psqn_uint const max_it = 1000L,
-     double const c1 = .0001, double const c2 = .9, double const gr_tol = -1);
+  adaptive_model(T &&problem, simple_mem_stack<double> &mem,
+                 adaptive_options const &options = {});
 
   size_t n_vars() const override { return v_n_vars; }
   size_t n_out() const override { return v_n_out; }
@@ -101,8 +109,9 @@ public:
   void post_process(double *res, simple_mem_stack<double> &mem) const override;
 };
 
-template<class Model, class... Options>
-adaptive_model(Model, simple_mem_stack<double> &, Options...) -> adaptive_model<Model>;
+template<class Model>
+adaptive_model(Model, simple_mem_stack<double> &, adaptive_options const & = {})
+  -> adaptive_model<Model>;
 
 /**
  * Evaluate a conditional model under N(0, Sigma). The two-argument
