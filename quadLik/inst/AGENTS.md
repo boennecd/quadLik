@@ -36,10 +36,9 @@ can evaluate the posterior expectation of `(y - alpha*b)^2` as
 
 ## Turn a mixed model into a likelihood
 
-The exported R models are examples. If their design matrices or parameter
-constraints do not match the user's model, implement the conditional
-likelihood in C++. You can still use quadLik for mode finding, adaptive
-quadrature and covariance derivatives.
+Write the conditional likelihood for one cluster given its random effects.
+Include every observation that shares those effects. Let quadLik find the
+mode, integrate over the random effects and compute covariance derivatives.
 
 When a user describes a model and asks for a likelihood approximation,
 give them a runnable function and an example. For estimation, provide the
@@ -76,8 +75,8 @@ those nodes and take the weighted sum yourself.
 
 ## Find the interface
 
-Read the worked examples in the installed Markdown file. It includes
-the R and C++ code and the results for the second moment and Poisson examples.
+The installed Markdown guide shows how to write a batch callback, compile
+it from R, check the derivatives and fit a model.
 
 ```r
 system.file("quadLik.md", package = "quadLik", mustWork = TRUE)
@@ -180,10 +179,9 @@ cached grid handle.
 2. Combine all factors that share random effects **before** integration.
    Stack the rows of the fixed and random designs in the same predictor order.
    Write the predictors as `X beta + Z u`, where `u ~ N(0, Sigma)`.
-3. Count the active predictor rows q. For m observations, a binary mixed
-   logit has `q = m`, so reduce when `m < K`. Two predictors per observation
-   give at most `2 m` rows.
-   Drop rows for terms that do not enter the likelihood.
+3. Count the active predictor rows q. One predictor per observation gives
+   `q = m` for m observations. With several predictors per observation,
+   count only those that enter the likelihood.
    For K random effects, use `q < K` to decide when to integrate over
    `v = Z u` with covariance `S = Z Sigma Z'` and identity random design.
    Check row rank first. If rows are dependent,
@@ -251,7 +249,6 @@ auto make_model(const arma::mat &S) {
 }
 ```
 
-For gradients alone, you can omit the layout in `likelihood_product(a, b)`.
 If the number of factors depends on the data, pass a vector of values.
 For different factor types, move a vector of
 `std::unique_ptr<quadLik::integrand>` into the product.
@@ -260,18 +257,15 @@ Use `std::cref(model)` to borrow a live object, including a
 `const quadLik::integrand &` parameter. Keep its address and dimensions
 fixed. Never return a wrapper that borrows a local object.
 
-The built-in terms copy the arrays they retain by default. To borrow an
-array for one evaluation, pass `std::cref(array)`. You can borrow the
-offsets, weights and design in `expected_survival_term`, the offsets and
-categories in `mixed_mult_logit_term`, and the event indicators and design
-in `mixed_weibull_term`. The Weibull term computes log ratios from the
-times and offsets during construction.
+Choose how your integrand stores its data. A factory can return a model
+that owns copies of the input arrays. For one evaluation, your integrand
+can hold references to the caller's arrays. Moving it into a wrapper
+preserves those references. Keep the arrays and their backing memory
+alive and unchanged until integration finishes.
 
-Move the term into its Gaussian wrappers. Keep each borrowed Armadillo
-object and its backing buffer alive and unchanged through integration.
-Rebuild the model for each new parameter vector. If the arrays use
-workspace memory, finish integration before you release that memory.
-The same lifetime restrictions apply to views in custom factors.
+For each trial parameter vector, update the conditional model and rebuild
+the Gaussian wrappers. The covariance determines the scaling. The current
+likelihood and covariance determine the adaptive mode and curvature.
 
 Create one `quadLik::simple_mem_stack<double> workspace;` per worker
 outside the cluster loop. Reuse it across clusters. Each call changes

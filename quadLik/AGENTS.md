@@ -18,6 +18,11 @@ The repository's `AGENTS.md` is a symlink to this file.
 - Sweep quadrature levels for every built-in integrand and the logit–Weibull
   product. Check values and gradients separately, with and without adaptation.
   Use a finer reference and record its discrepancy on refinement.
+- Use the README, vignette and `inst/AGENTS.md` to teach readers how to
+  implement, integrate and check their own integrands. Show the steps
+  with small custom examples. The package's model implementations serve
+  as examples and test cases. Keep their specific interfaces and results
+  in the reference pages, tests and benchmarks.
 - Edit `vignettes/quadLik.Rmd` to change the README. From the repository
   root, run `Rscript create-vignette.R` to render `quadLik/inst/doc/quadLik.html`
   and the repository README. The script also generates `inst/quadLik.md`
