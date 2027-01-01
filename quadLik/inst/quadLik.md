@@ -88,7 +88,9 @@ be negative, so errors can increase as you refine the grid.
 
 Benchmark the rules on representative clusters and parameter values.
 Reuse the sparse grid for repeated calls. Compare the fastest settings
-that meet your accuracy target for each output.
+that meet your accuracy target for each output. The five-dimensional
+[mixed logit example](#compare-mixed-logit-at-a-fixed-gradient-accuracy)
+shows how to do this for a gradient.
 
 ## Apply quadrature to your model
 
@@ -655,6 +657,71 @@ order 16, the log likelihood is within $10^{-8}$ of the reference. The
 score and Hessian both need a finer rule to meet that tolerance. Use the
 last row to check the reference. If any difference in that row is close
 to your tolerance, increase the reference order and compare again.
+
+## Compare mixed logit at a fixed gradient accuracy
+
+How much time can a sparse grid save in five dimensions? In this mixed
+logit example, four observations share five random effects, one for each
+nonreference category. Compare the two adaptive rules at the same
+target. Each of the 20 likelihood derivatives with respect to the
+offsets must agree with a reference to within $10^{-7}$.
+
+``` r
+offsets <- rbind(c(-0.232,  0.435,  0.555,  0.303),
+                 c( 0.540,  0.984,  0.869, -0.749),
+                 c(-0.005, -0.240, -0.576, -0.466),
+                 rep(x = -1.5, times = 4L), rep(x = -2, times = 4L))
+covariance <- diag(x = c(1, 1, 1, 0.2, 0.15))
+covariance[1:3, 1:3] <- matrix(data = c(1.072, 0.761, -0.920,
+                                        0.761, 3.421, -1.563,
+                                       -0.920, -1.563, 2.445), nrow = 3L)
+logit_gradient <- function(k, method) {
+  quadLik::mixed_mult_logit_term_grad(
+    eta = offsets, Sigma = covariance, which_category = 0:3,
+    order = k, use_adaptive = TRUE, method = method)
+}
+```
+
+Check the reference by increasing the tensor order from 17 to 19. Then
+try tensor orders and Genz–Keister levels 1 through 9. Each error
+calculation prepares the rule before timing. Each timed call fits the
+mode again.
+
+``` r
+target <- 1e-7
+ref <- logit_gradient(k = 19L, method = "hermite")
+gap <- max(abs(x = ref - logit_gradient(k = 17L, method = "hermite")))
+stopifnot(gap < target / 10000)
+
+measure_gradient <- function(method) {
+  vapply(X = 1:9, FUN.VALUE = c(us = 0, error = 0), FUN = function(k) {
+    error <- max(abs(x = logit_gradient(k = k, method = method) - ref))
+    timing <- microbenchmark::microbenchmark(
+      logit_gradient(k = k, method = method), times = 31L)
+    c(us = median(x = timing$time) / 1e3, error = error)
+  })
+}
+curves <- lapply(X = c("hermite", "genz_keister"), FUN = measure_gradient)
+first_match <- function(curve) {
+  k <- which(x = curve["error", ] < target)[1L]
+  c(order_or_level = k, max_error = curve[["error", k]], median_us = curve[["us", k]])
+}
+comparison <- t(x = vapply(X = curves, FUN = first_match, FUN.VALUE = numeric(length = 3L)))
+stopifnot(all(comparison[, "order_or_level"] == c(6L, 7L)))
+data.frame(rule = c("Tensor", "Genz–Keister"), comparison)
+```
+
+    ##           rule order_or_level    max_error median_us
+    ## 1       Tensor              6 9.995716e-08  1721.431
+    ## 2 Genz–Keister              7 4.851373e-08   499.653
+
+The table shows the first order or level that meets the target. Tensor
+order 6 uses $6^5 = 7{,}776$ points. Genz–Keister level 7 uses 2,033
+points. In the plot, look for the leftmost point below the dotted line
+for each rule. It gives the shortest median runtime that meets the
+target. Repeat the comparison for your clusters and parameter values.
+
+Figure — Maximum absolute mixed-logit gradient error versus median runtime for adaptive tensor and Genz–Keister quadrature. A horizontal line marks the target of 1e-7.
 
 ## Use the pointer interface
 
