@@ -20,7 +20,7 @@ Rcpp::DataFrame time_stream(const integrand &a, const integrand &b, int level,
   std::array<gaussian::genz_keister_grid,2> grids{gaussian::make_genz_keister_grid(a.n_vars(),level), gaussian::make_genz_keister_grid(b.n_vars(),level)};
   std::array<std::vector<double>,2> expected;
   for(size_t j = 0; j < models.size(); ++j) {
-    gaussian::adaptive_problem fit(*models[j], mem);
+    gaussian::adaptive_model fit(std::cref(*models[j]), mem);
     expected[j] = integrate(grids[j], fit, mem);
   }
   std::vector<std::string> path;
@@ -41,7 +41,7 @@ Rcpp::DataFrame time_stream(const integrand &a, const integrand &b, int level,
       auto const &model = *models[index];
       simple_mem_stack<double>::scope scratch(mem);
       auto start = clock_type::now();
-      gaussian::adaptive_problem fit(model, mem);
+      gaussian::adaptive_model fit(std::cref(model), mem);
       std::vector<double> value;
       if(method == 0) value = integrate(grids[index], fit, mem);
       else if(method == 1) value = integrate(gaussian::make_genz_keister_grid(model.n_vars(),level), fit, mem);

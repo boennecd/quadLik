@@ -21,7 +21,7 @@ static arma::vec integrate_scaled(integrand const &problem, SEXP r_order,
                                   bool use_adaptive) {
   int const order = example_order_from_r(r_order, method);
   if (use_adaptive) {
-    gaussian::adaptive_problem adapted(problem, R_mem);
+    gaussian::adaptive_model adapted(std::cref(problem), R_mem);
     return integrate_example(adapted, order, method, R_mem, target_size);
   }
   return integrate_example(problem, order, method, R_mem, target_size);
@@ -99,8 +99,8 @@ double expected_survival_term_to_R
    size_t const target_size = 128, bool const use_adaptive = true,
    std::string method = "hermite"){
   simple_mem_stack<double>::scope scratch(R_mem);
-  expected_survival_term<false> surv_term(eta, ws, M);
-  gaussian::rescale_problem prob(Sigma, surv_term);
+  expected_survival_term<false> surv_term(std::cref(eta), std::cref(ws), std::cref(M));
+  gaussian::rescale_problem prob(Sigma, std::move(surv_term));
 
   auto const res = integrate_scaled(prob, order, method, target_size, use_adaptive);
 
@@ -143,8 +143,8 @@ double mixed_mult_logit_term_to_R
    std::string method = "hermite"){
   simple_mem_stack<double>::scope scratch(R_mem);
 
-  mixed_mult_logit_term<false> logit_term(eta, which_category);
-  gaussian::rescale_problem prob(Sigma, logit_term);
+  mixed_mult_logit_term<false> logit_term(std::cref(eta), std::cref(which_category));
+  gaussian::rescale_problem prob(Sigma, std::move(logit_term));
 
   auto const res = integrate_scaled(prob, order, method, target_size, use_adaptive);
 
@@ -162,8 +162,8 @@ Rcpp::NumericVector mixed_mult_logit_term_grad
    std::string method = "hermite"){
   simple_mem_stack<double>::scope scratch(R_mem);
 
-  mixed_mult_logit_term<true> logit_term(eta, which_category);
-  gaussian::rescale_problem prob(Sigma, logit_term);
+  mixed_mult_logit_term<true> logit_term(std::cref(eta), std::cref(which_category));
+  gaussian::rescale_problem prob(Sigma, std::move(logit_term));
 
   auto const res = integrate_scaled(prob, order, method, target_size, use_adaptive);
 
@@ -191,12 +191,13 @@ double mixed_mult_logit_n_weibull_term
    std::string method = "hermite"){
   simple_mem_stack<double>::scope scratch(R_mem);
 
-  mixed_mult_logit_term<false> logit(eta, which_category);
+  mixed_mult_logit_term<false> logit(std::cref(eta), std::cref(which_category));
   if(!Rf_isNumeric(event) && TYPEOF(event) != LGLSXP)
     Rcpp::stop("Supply numeric or logical event indicators");
-  mixed_weibull_term<false> weibull(time, Rcpp::as<arma::vec>(event), shape, eta_weibull, Z);
-  integrands::likelihood_product prob_comb({&logit, &weibull});
-  gaussian::rescale_problem prob_scaled(Sigma, prob_comb);
+  auto const indicators = Rcpp::as<arma::vec>(event);
+  mixed_weibull_term<false> weibull(time, std::cref(indicators), shape, eta_weibull, std::cref(Z));
+  integrands::likelihood_product prob_comb(std::move(logit), std::move(weibull));
+  gaussian::rescale_problem prob_scaled(Sigma, std::move(prob_comb));
 
   auto const res = integrate_scaled(prob_scaled, order, method, target_size, use_adaptive);
 

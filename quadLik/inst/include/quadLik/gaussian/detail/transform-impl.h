@@ -5,11 +5,7 @@
 
 namespace quadLik::gaussian {
 
-inline adaptive_problem::mode_problem::mode_problem
-  (integrand const &problem, simple_mem_stack<double> &mem):
-  problem{problem}, mem{mem} { }
-
-inline double adaptive_problem::mode_problem::func(double const *val){
+inline double mode_problem::func(double const *val){
   double out{};
   for(PSQN::psqn_uint i = 0; i < size(); ++i)
     out += val[i] * val[i];
@@ -19,7 +15,7 @@ inline double adaptive_problem::mode_problem::func(double const *val){
   return out;
 }
 
-inline double adaptive_problem::mode_problem::grad
+inline double mode_problem::grad
   (double const * __restrict__ val, double * __restrict__ gr){
   simple_mem_stack<double>::scope callback_memory(mem);
   double const out{-problem.log_integrand_grad_wrt_point(val, gr, mem)};
@@ -35,7 +31,7 @@ inline double adaptive_problem::mode_problem::grad
   return out + extra_term;
 }
 
-inline void adaptive_problem::mode_problem::hess(double const *val, double *out){
+inline void mode_problem::hess(double const *val, double *out){
   simple_mem_stack<double>::scope callback_memory(mem);
   problem.log_integrand_hess_wrt_point(val, out, mem);
   size_t const n = size();
@@ -44,21 +40,22 @@ inline void adaptive_problem::mode_problem::hess(double const *val, double *out)
     out[i + i * n] += 1;
 }
 
-inline adaptive_problem::adaptive_problem
-  (integrand const &problem, simple_mem_stack<double> &mem,
-   double const rel_eps, PSQN::psqn_uint const max_it, double const c1,
-   double const c2, double const gr_tol):
-  integrand(problem.log_layout()), problem{problem} {
+template<class Model>
+template<class T>
+inline adaptive_model<Model>::adaptive_model
+  (T &&inner, simple_mem_stack<double> &mem, adaptive_options const &options):
+  model(std::forward<T>(inner)) {
+    log_outputs = problem().log_layout();
     // attempt to find the mode
-    mode_problem my_mode_problem(problem, mem);
+    mode_problem my_mode_problem(problem(), mem);
     mu.zeros(n_vars());
 
     simple_mem_stack<double>::scope scratch(mem);
     double *bfgs_mem{mem.get(PSQN::bfgs_n_wmem(n_vars()))};
 
     auto res = PSQN::bfgs
-      (my_mode_problem, mu.memptr(), bfgs_mem, rel_eps, max_it, c1, c2, 0L,
-       gr_tol);
+      (my_mode_problem, mu.memptr(), bfgs_mem, options.rel_eps, options.max_it,
+       options.c1, options.c2, 0L, options.gr_tol);
 
     bool succeeded = res.info == PSQN::info_code::converged;
     if(succeeded){
@@ -123,17 +120,19 @@ inline void adaptive_batch(integrand const &problem, arma::vec const &mu,
 }
 } // namespace detail
 
+template<class Model>
 template<bool Save>
-inline void adaptive_problem::eval_impl
+inline void adaptive_model<Model>::eval_impl
   (double const *x, size_t n, double * __restrict__ out,
    simple_mem_stack<double> &mem, double *saved, size_t stride) const {
-  detail::adaptive_batch<Save>(problem, mu, C, log_jacobian, x, n, out, mem, saved, stride);
+  detail::adaptive_batch<Save>(problem(), mu, C, log_jacobian, x, n, out, mem, saved, stride);
 }
 
-inline void adaptive_problem::post_process
+template<class Model>
+inline void adaptive_model<Model>::post_process
   (double *res, simple_mem_stack<double> &mem) const {
   simple_mem_stack<double>::scope callback_memory(mem);
-  problem.post_process(res, mem);
+  problem().post_process(res, mem);
 }
 
 namespace detail {
@@ -172,7 +171,8 @@ inline void covariance_gradient(double *res, double integral, arma::mat const &S
 
 } // namespace detail
 
-inline double rescale_problem::log_ratio(double const *x, size_t stride, double *gradient) const {
+template<class Model>
+inline double rescale_problem<Model>::log_ratio(double const *x, size_t stride, double *gradient) const {
   if(correction.is_empty()) return 0.;
   double result = offset;
   for(size_t j = 0; j < n_vars(); ++j) {
@@ -185,27 +185,36 @@ inline double rescale_problem::log_ratio(double const *x, size_t stride, double 
   return result;
 }
 
-inline rescale_problem::rescale_problem(arma::mat const &S, integrand const &inner):
-  integrand(inner.log_layout()), Sigma_chol(arma::chol(detail::checked_covariance(S, inner.n_vars()))),
-  inner_problem(inner), width(inner.n_out()) {
+template<class Model>
+template<class T>
+inline rescale_problem<Model>::rescale_problem(arma::mat const &S, T &&inner):
+  model(std::forward<T>(inner)),
+  Sigma_chol(arma::chol(detail::checked_covariance(S, inner_problem().n_vars()))),
+  width(inner_problem().n_out()) {
+  log_outputs = inner_problem().log_layout();
   if(!width) throw std::invalid_argument("The conditional model has no output");
 }
 
-inline rescale_problem::rescale_problem(arma::mat const &S, integrand const &inner,
+template<class Model>
+template<class T>
+inline rescale_problem<Model>::rescale_problem(arma::mat const &S, T &&inner,
                                         likelihood_outputs layout):
-  rescale_problem(S, inner) {
+  rescale_problem(S, std::forward<T>(inner)) {
   set_layout(layout);
   if(second || log_layout()) prepare_scores(S, S);
 }
 
-inline rescale_problem::rescale_problem(arma::mat const &S, integrand const &inner,
+template<class Model>
+template<class T>
+inline rescale_problem<Model>::rescale_problem(arma::mat const &S, T &&inner,
                                         likelihood_outputs layout, arma::mat const &reference):
-  rescale_problem(reference, inner) {
+  rescale_problem(reference, std::forward<T>(inner)) {
   set_layout(layout);
   prepare_scores(S, reference);
 }
 
-inline void rescale_problem::set_layout(likelihood_outputs layout) {
+template<class Model>
+inline void rescale_problem<Model>::set_layout(likelihood_outputs layout) {
   if(log_layout() && width > 1 && *log_layout() != layout)
     throw std::invalid_argument("Conditional and covariance log layouts must match");
   if(log_layout()) log_outputs = layout;
@@ -215,7 +224,8 @@ inline void rescale_problem::set_layout(likelihood_outputs layout) {
   second = layout == likelihood_outputs::value_gradient_hessian;
 }
 
-inline void rescale_problem::prepare_scores(arma::mat const &S, arma::mat const &reference) {
+template<class Model>
+inline void rescale_problem<Model>::prepare_scores(arma::mat const &S, arma::mat const &reference) {
   // For z ~ N(0,I), v = R' z and a = inverse(S) v = score_map z.
   auto const &R = Sigma_chol;
   if(&reference == &S || arma::approx_equal(detail::checked_covariance(S, n_vars()), reference, "absdiff", 0.)) {
@@ -231,8 +241,9 @@ inline void rescale_problem::prepare_scores(arma::mat const &S, arma::mat const 
   }
 }
 
+template<class Model>
 template<bool Save>
-inline void rescale_problem::eval_impl
+inline void rescale_problem<Model>::eval_impl
   (double const *points, size_t const n_points, double * __restrict__ outs,
    simple_mem_stack<double> &mem, double *saved, size_t stride) const {
   simple_mem_stack<double>::scope scratch(mem);
@@ -253,9 +264,9 @@ inline void rescale_problem::eval_impl
   {
     simple_mem_stack<double>::scope callback_memory(mem);
     if constexpr(Save)
-      inner_problem.eval_with_points(us, n_points, outs, mem, saved, stride);
+      inner_problem().eval_with_points(us, n_points, outs, mem, saved, stride);
     else
-      inner_problem.eval_batch(us, n_points, outs, mem);
+      inner_problem().eval_batch(us, n_points, outs, mem);
   }
   if(!d) return;
   if(log_layout()) {
@@ -266,8 +277,9 @@ inline void rescale_problem::eval_impl
   else detail::weighted_moments(points, n_points, n_vars(), outs, outs + n_points*(1+p));
 }
 
+template<class Model>
 template<bool Hessian, bool Log>
-void rescale_problem::eval_derivatives(double const *points, size_t n, double *out,
+void rescale_problem<Model>::eval_derivatives(double const *points, size_t n, double *out,
                                        simple_mem_stack<double> &mem) const {
   // Widen the conditional Hessian in place, before writing the new gradient.
   // Descending columns protect the source when the blocks overlap.
@@ -327,7 +339,8 @@ void rescale_problem::eval_derivatives(double const *points, size_t n, double *o
   }
 }
 
-inline double * rescale_problem::rescale
+template<class Model>
+inline double * rescale_problem<Model>::rescale
   (double const *point, simple_mem_stack<double> &mem) const {
   double * const __restrict__ u{mem.get(n_vars())};
 
@@ -343,23 +356,25 @@ inline double * rescale_problem::rescale
   return u;
 }
 
-inline double rescale_problem::log_integrand
+template<class Model>
+inline double rescale_problem<Model>::log_integrand
   (double const *point, simple_mem_stack<double> &mem) const {
   simple_mem_stack<double>::scope scratch(mem);
   auto u = rescale(point, mem);
 
   simple_mem_stack<double>::scope callback_memory(mem);
-  return inner_problem.log_integrand(u, mem) + log_ratio(point, 1);
+  return inner_problem().log_integrand(u, mem) + log_ratio(point, 1);
 }
 
-inline double rescale_problem::log_integrand_grad_wrt_point
+template<class Model>
+inline double rescale_problem<Model>::log_integrand_grad_wrt_point
   (double const *point, double * __restrict__ gr,
    simple_mem_stack<double> &mem) const {
   simple_mem_stack<double>::scope scratch(mem);
   auto u = rescale(point, mem);
 
   simple_mem_stack<double>::scope callback_memory(mem);
-  double const out{inner_problem.log_integrand_grad_wrt_point(u, gr, mem)};
+  double const out{inner_problem().log_integrand_grad_wrt_point(u, gr, mem)};
 
   // compute gr <- Sigma_chol.gr
   {
@@ -374,14 +389,15 @@ inline double rescale_problem::log_integrand_grad_wrt_point
   return out + log_ratio(point, 1, gr);
 }
 
-inline void rescale_problem::log_integrand_hess_wrt_point
+template<class Model>
+inline void rescale_problem<Model>::log_integrand_hess_wrt_point
   (double const *point, double * __restrict__ hess,
    simple_mem_stack<double>&mem) const {
   simple_mem_stack<double>::scope scratch(mem);
   auto u = rescale(point, mem);
 
   simple_mem_stack<double>::scope callback_memory(mem);
-  inner_problem.log_integrand_hess_wrt_point(u, hess, mem);
+  inner_problem().log_integrand_hess_wrt_point(u, hess, mem);
 
   // compute hess <- Sigma_chol.hess.Sigma_chol^T
   {
@@ -398,12 +414,13 @@ inline void rescale_problem::log_integrand_hess_wrt_point
   for(size_t i = 0; i < correction.n_elem; ++i) hess[i] += correction[i];
 }
 
-inline void rescale_problem::post_process(double *res, simple_mem_stack<double> &mem) const {
+template<class Model>
+inline void rescale_problem<Model>::post_process(double *res, simple_mem_stack<double> &mem) const {
   // Only the Hessian layout moves the inner columns out of their original positions.
   if(second) return;
   if(d && score_map.is_empty()) detail::covariance_gradient(res + 1+p, res[0], Sigma_chol);
   simple_mem_stack<double>::scope callback_memory(mem);
-  inner_problem.post_process(res, mem);
+  inner_problem().post_process(res, mem);
 }
 
 } // namespace quadLik::gaussian

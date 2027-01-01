@@ -103,7 +103,7 @@ inline derivative_check_result check_adaptive_derivatives(
     throw std::invalid_argument("provide points and a valid integrand output");
   detail::check_derivative_tolerances(abs_tol, rel_tol);
 
-  adaptive_problem::mode_problem mode(problem, mem);
+  mode_problem mode(problem, mem);
   std::vector<derivative_evaluator> evaluate{
     [&](double const *x, double *out){
       out[0] = mode.func(x);

@@ -32,7 +32,7 @@ weights directly in R, as in the first example below.
 
 Use R 4.4.0 or later and the R package build tools for your platform.
 Install the development version from GitHub with `remotes`. Include the
-suggested packages to run the benchmarks. The package includes an HTML
+suggested packages to run all the examples. The package includes an HTML
 copy of this guide.
 
 ``` r
@@ -76,35 +76,9 @@ already suffice. It also needs no derivatives with respect to the random
 effects. Compare the total time at the accuracy you need, including the
 time to find the mode.
 
-How many nodes do you need? Increase the order and compare the results.
-Here the built-in logit example evaluates the same probability with
-either rule. Category 1 is the positive response. The two one-element
-matrices give the logit offset and the variance of the random intercept.
-
-``` r
-predict_positive <- function(order, adaptive) {
-  quadLik::mixed_mult_logit_term(
-    eta = matrix(data = -1), Sigma = matrix(data = 1),
-    which_category = 1L, order = order, use_adaptive = adaptive
-  )
-}
-orders <- c(4L, 8L, 16L, 32L)
-data.frame(
-  nodes = orders,
-  fixed = vapply(X = orders, FUN = predict_positive, FUN.VALUE = 0., adaptive = FALSE),
-  adaptive = vapply(X = orders, FUN = predict_positive, FUN.VALUE = 0., adaptive = TRUE)
-)
-```
-
-    ##   nodes     fixed  adaptive
-    ## 1     4 0.3035143 0.3032408
-    ## 2     8 0.3032645 0.3032653
-    ## 3    16 0.3032653 0.3032653
-    ## 4    32 0.3032653 0.3032653
-
-Both rules agree to six decimal places at 16 and 32 nodes. Check the
-accuracy again when you change the model or the parameter values. For a
-fitted model, also check the gradient and any Hessian you use.
+Increase the order until the result stabilizes. For a fitted model,
+check the gradient and Hessian separately. Repeat the checks at several
+parameter values.
 
 If four or more integration dimensions remain after you simplify the
 model, try an adaptive Genz–Keister sparse grid early. A tensor rule
@@ -112,18 +86,11 @@ with 10 nodes per dimension needs 10,000 points in four dimensions and
 100,000 in five. A sparse grid can use far fewer points. Its weights can
 be negative, so errors can increase as you refine the grid.
 
-For repeated calls, benchmark both rules on representative clusters and
-parameter values. Reuse the sparse grid and include the time to find the
-mode. Compare the fastest settings that meet your accuracy target for
-the likelihood and each derivative you need. The five-dimensional mixed
-logit example below shows the potential speedup. In the five-dimensional
-expected survival benchmark, only the tensor rule met the gradient
-target among the settings tested.
-
-In the R integration functions, set `method = "genz_keister"` and supply
-a level from 1 to 16 as `order`. With the default `method = "hermite"`,
-`order` counts nodes per dimension. Use `use_adaptive` to control
-adaptation separately where the function supports it.
+Benchmark the rules on representative clusters and parameter values.
+Reuse the sparse grid for repeated calls. Compare the fastest settings
+that meet your accuracy target for each output. The five-dimensional
+[mixed logit example](#compare-mixed-logit-at-a-fixed-gradient-accuracy)
+shows how to do this for a gradient.
 
 ## Apply quadrature to your model
 
@@ -305,7 +272,7 @@ std::vector<double> integrate_cluster(const quadLik::integrand &cluster,
                                       const arma::mat &Sigma, int k, bool nested,
                                       bool adaptive, quadLik::simple_mem_stack<double> &workspace,
                                       bool log_scale, std::size_t p) {
-  const quadLik::gaussian::rescale_problem problem(Sigma, cluster);
+  const quadLik::gaussian::rescale_problem problem(Sigma, std::cref(cluster));
   auto integrate = [&](const quadLik::integrand &model) {
     using namespace quadLik::gaussian;
     auto apply = [&](const auto &rule) {
@@ -316,7 +283,7 @@ std::vector<double> integrate_cluster(const quadLik::integrand &cluster,
     return apply(hermite{k});
   };
   if (adaptive) {
-    const quadLik::gaussian::adaptive_problem adapted(problem, workspace);
+    const quadLik::gaussian::adaptive_model adapted(std::cref(problem), workspace);
     return integrate(adapted);
   }
   return integrate(problem);
@@ -339,7 +306,7 @@ bool check_poisson_derivatives(
     const arma::mat &X, const arma::mat &Z, const arma::mat &Sigma) {
   quadLik::simple_mem_stack<double> workspace;
   const poisson_cluster cluster(beta, y, X, Z, false);
-  const quadLik::gaussian::rescale_problem problem(Sigma, cluster);
+  const quadLik::gaussian::rescale_problem problem(Sigma, std::cref(cluster));
   const auto result = quadLik::gaussian::check_adaptive_derivatives(
     problem, {{0., 0., 0.}, {0.5, -0.4, 0.2}}, workspace);
   return result.passed();
@@ -390,7 +357,7 @@ Sigma <- matrix(data = c(0.7, 0.16, -0.1,
 ```
 
 `quadLik::gaussian::rescale_problem` applies the covariance.
-`quadLik::gaussian::adaptive_problem` uses the derivatives to find the
+`quadLik::gaussian::adaptive_model` uses the derivatives to find the
 mode and scale the rule around it.
 
 Choose the grid and adaptation separately. By default, `k` is the number
@@ -474,8 +441,8 @@ Omit the points after `workspace` to check only the integrated
 derivatives. Use this default when you estimate the covariance with
 `rescale_problem(S, cluster, layout)`. For each trial parameter vector,
 `make_problem` builds the model and `integrate_at` integrates it. For
-adaptive quadrature, construct `adaptive_problem` for each trial model.
-It finds the mode and adjusts the spread of the nodes automatically.
+adaptive quadrature, construct `adaptive_model` for each trial model. It
+finds the mode and adjusts the spread of the nodes automatically.
 Increase the order until the derivatives stabilize.
 
 ``` r
@@ -487,10 +454,8 @@ check_rule <- function(adaptive) {
                      k = 20L, adaptive = adaptive)
   }, FUN.VALUE = logical(length = 1L))
 }
-timing <- system.time(expr = {
-  checks <- cbind(fixed = check_rule(adaptive = FALSE),
-                  adaptive = check_rule(adaptive = TRUE))
-})
+checks <- cbind(fixed = check_rule(adaptive = FALSE),
+                adaptive = check_rule(adaptive = TRUE))
 stopifnot(all(checks))
 checks
 ```
@@ -500,14 +465,7 @@ checks
     ## positive_slope  TRUE     TRUE
     ## negative_slope  TRUE     TRUE
 
-``` r
-timing[["elapsed"]]
-```
-
-    ## [1] 1.655
-
-Each row shows the results for one coefficient vector. The last number
-gives the elapsed time in seconds for all six checks. If a check fails,
+Each row shows the results for one coefficient vector. If a check fails,
 inspect `result.failures` in `check_likelihood()` for the derivative
 order, component and both values. Use
 `likelihood_outputs::value_gradient` for a model that supplies only the
@@ -663,42 +621,50 @@ Figure — Absolute Poisson likelihood error versus median runtime for fixed and
 The plot uses selected levels. The signed sparse-grid error can rise on
 refinement. On this cluster, adaptive Genz–Keister has absolute
 likelihood error about $2.7 \times 10^{-8}$ at level 6 and
-$6.9 \times 10^{-7}$ at level 8. A separate benchmark checks every level
-from 1 through 16 against a finer tensor reference. At level 8 the
-sparse rule uses 381 points. The tensor rule uses 512. Reusing the
-sparse grid reduces runtime, but gives the same estimate. For absolute
-error below $10^{-9}$, only the tensor rule met the target on this
-fixture. See the [Poisson benchmark](https://github.com/boennecd/quadLik/blob/main/quadLik/benchmark/README.md).
+$6.9 \times 10^{-7}$ at level 8.
+
+### Check the accuracy of the derivatives
+
+A rule can give an accurate likelihood while the score or Hessian still
+changes with the order. The finite difference checks test the derivative
+formulas. To check the quadrature error, compare each output with the
+same output from a finer rule.
+
+``` r
+log_terms <- function(k) {
+  poisson_likelihood(beta = beta0, y = y, X = X, Z = Z, Sigma = Sigma,
+                     k = k, nested = FALSE, adaptive = TRUE,
+                     derivatives = TRUE, log_scale = TRUE)
+}
+fine <- log_terms(k = 40L)
+compare_order <- function(k) {
+  gap <- abs(x = log_terms(k = k) - fine)
+  c(log_likelihood = gap[1L], score = max(gap[2:3]), hessian = max(gap[4:7]))
+}
+orders <- c(8L, 16L, 24L, 32L)
+gaps <- vapply(X = orders, FUN = compare_order, FUN.VALUE = numeric(length = 3L))
+data.frame(order = orders, t(x = gaps))
+```
+
+    ##   order log_likelihood        score      hessian
+    ## 1     8   5.206666e-06 4.986982e-05 2.372158e-04
+    ## 2    16   1.164331e-09 1.786165e-08 2.240832e-07
+    ## 3    24   3.467449e-12 2.345379e-12 9.499772e-10
+    ## 4    32   2.842171e-14 1.249556e-13 5.631495e-12
+
+Each column gives the largest absolute difference for that output. At
+order 16, the log likelihood is within $10^{-8}$ of the reference. The
+score and Hessian both need a finer rule to meet that tolerance. Use the
+last row to check the reference. If any difference in that row is close
+to your tolerance, increase the reference order and compare again.
 
 ## Compare mixed logit at a fixed gradient accuracy
 
-Here four observations share five random effects. Each effect shifts one
-nonreference category in a multinomial logit model. The observed
-categories are 0 through 3, with 0 denoting the reference category. We
-want every derivative of the likelihood with respect to the offsets to
-have absolute error below $10^{-7}$.
-
-Both methods use the same gradient integrand and fit a fresh adaptive
-mode. The first output is the likelihood. The remaining outputs are the
-derivatives in column order of the offset matrix.
-
-``` cpp
-#include <quadLik.h>
-
-// [[Rcpp::depends(quadLik, psqn, RcppArmadillo)]]
-// [[Rcpp::export(rng = false)]]
-std::vector<double> logit_example(const arma::mat &eta, const arma::mat &Sigma,
-                                  const arma::uvec &category, int k, bool nested) {
-  quadLik::simple_mem_stack<double> mem;
-  quadLik::mixed_mult_logit_term<true> term(eta, category);
-  quadLik::gaussian::rescale_problem model(Sigma, term);
-  quadLik::gaussian::adaptive_problem adapted(model, mem);
-  using namespace quadLik::gaussian;
-  if (nested)
-    return quadLik::integrate(genz_keister_cached{static_cast<std::size_t>(k)}, adapted, mem);
-  return quadLik::integrate(hermite{k}, adapted, mem);
-}
-```
+How much time can a sparse grid save in five dimensions? In this mixed
+logit example, four observations share five random effects, one for each
+nonreference category. Compare the two adaptive rules at the same
+target. Each of the 20 likelihood derivatives with respect to the
+offsets must agree with a reference to within $10^{-7}$.
 
 ``` r
 offsets <- rbind(c(-0.232,  0.435,  0.555,  0.303),
@@ -709,54 +675,54 @@ covariance <- diag(x = c(1, 1, 1, 0.2, 0.15))
 covariance[1:3, 1:3] <- matrix(data = c(1.072, 0.761, -0.920,
                                         0.761, 3.421, -1.563,
                                        -0.920, -1.563, 2.445), nrow = 3L)
-fit_logit <- function(k, nested = FALSE) {
-  logit_example(eta = offsets, Sigma = covariance, category = 0:3, k = k, nested = nested)
+logit_gradient <- function(k, method) {
+  quadLik::mixed_mult_logit_term_grad(
+    eta = offsets, Sigma = covariance, which_category = 0:3,
+    order = k, use_adaptive = TRUE, method = method)
 }
 ```
 
-Check the reference by increasing the adaptive tensor order from 13 to
-15. For each rule, try orders or levels 1 through 7 and time the first
-that meets the target. The accuracy sweep prepares the one-dimensional
-tensor rules and warms the Genz–Keister cache before timing.
+Check the reference by increasing the tensor order from 17 to 19. Then
+try tensor orders and Genz–Keister levels 1 through 9. Each error
+calculation prepares the rule before timing. Each timed call fits the
+mode again.
 
 ``` r
-reference13 <- fit_logit(k = 13L)
-reference15 <- fit_logit(k = 15L)
 target <- 1e-7
-stopifnot(max(abs(x = reference15[-1L] - reference13[-1L])) < target / 100)
-gradient_error <- function(k, nested = FALSE) {
-  max(abs(x = fit_logit(k = k, nested = nested)[-1L] - reference15[-1L]))
+ref <- logit_gradient(k = 19L, method = "hermite")
+gap <- max(abs(x = ref - logit_gradient(k = 17L, method = "hermite")))
+stopifnot(gap < target / 10000)
+
+measure_gradient <- function(method) {
+  vapply(X = 1:9, FUN.VALUE = c(us = 0, error = 0), FUN = function(k) {
+    error <- max(abs(x = logit_gradient(k = k, method = method) - ref))
+    timing <- microbenchmark::microbenchmark(
+      logit_gradient(k = k, method = method), times = 31L)
+    c(us = median(x = timing$time) / 1e3, error = error)
+  })
 }
-tensor_errors <- vapply(X = 1:7, FUN = gradient_error, FUN.VALUE = 0.)
-nested_errors <- vapply(X = 1:7, FUN = gradient_error, FUN.VALUE = 0., nested = TRUE)
-order <- which(tensor_errors < target)[1L]
-level <- which(nested_errors < target)[1L]
-stopifnot(!is.na(order), level == 7L)
-logit_times <- microbenchmark::microbenchmark(
-  tensor = fit_logit(k = order), nested = fit_logit(k = level, nested = TRUE), times = 31L)
-logit_us <- vapply(X = c("tensor", "nested"), FUN.VALUE = 0., FUN = function(method) {
-  median(x = logit_times$time[logit_times$expr == method]) / 1e3
-})
-data.frame(rule = c("Tensor", "Genz–Keister"), order_or_level = c(order, level),
-           points = c(order^nrow(offsets), 2033),
-           max_gradient_error = c(tensor_errors[order], nested_errors[level]), median_us = unname(obj = logit_us))
+curves <- lapply(X = c("hermite", "genz_keister"), FUN = measure_gradient)
+first_match <- function(curve) {
+  matches <- which(x = curve["error", ] < target)
+  if (!length(x = matches))
+    return(c(order_or_level = NA_integer_, max_error = NA_real_, median_us = NA_real_))
+  k <- matches[1L]
+  c(order_or_level = k, max_error = curve[["error", k]], median_us = curve[["us", k]])
+}
+comparison <- t(x = vapply(X = curves, FUN = first_match, FUN.VALUE = numeric(length = 3L)))
+data.frame(rule = c("Tensor", "Genz–Keister"), comparison)
 ```
 
-    ##           rule order_or_level points max_gradient_error median_us
-    ## 1       Tensor              6   7776       9.992947e-08  1768.219
-    ## 2 Genz–Keister              7   2033       4.850810e-08   425.282
+    ##           rule order_or_level    max_error median_us
+    ## 1       Tensor              6 9.995716e-08  1721.431
+    ## 2 Genz–Keister              7 4.851373e-08   499.653
 
-Both rules meet the gradient target. Genz–Keister visits 2,033 points
-per call and tensor visits 7,776. At this accuracy, Genz–Keister was 4.2
-times as fast in this run. The [five-model
-benchmark](https://github.com/boennecd/quadLik/blob/main/quadLik/benchmark/README.md) also compares other orders and
-includes grid construction.
-
-The plot follows both adaptive rules from 1 through 9 nodes per
-dimension or sparse-grid levels. The dotted line marks the gradient
-target. Each point is the median of 31 calls with a fresh mode fit and a
-prepared rule. Errors below the discrepancy between the two reference
-gradients are unresolved.
+The table shows the first order or level that meets the target. An `NA`
+row means that none of the settings tested met it. Tensor order 6 uses
+$6^5 = 7{,}776$ points. Genz–Keister level 7 uses 2,033 points. In the
+plot, look for the leftmost point below the dotted line for each rule.
+It gives the shortest median runtime that meets the target. Repeat the
+comparison for your clusters and parameter values.
 
 Figure — Maximum absolute mixed-logit gradient error versus median runtime for adaptive tensor and Genz–Keister quadrature. A horizontal line marks the target of 1e-7.
 
@@ -910,7 +876,7 @@ distribution. For a nonzero mean $m$, write $u = m + v$ and integrate
 over the centered variable $v$. For example, a predictor $\eta + Zu$
 becomes $(\eta + Zm) + Zv$.
 
-For `quadLik::gaussian::adaptive_problem`, supply the log integrand and
+For `quadLik::gaussian::adaptive_model`, supply the log integrand and
 its gradient and Hessian with respect to the integration point.
 
 ## Use the C++ headers in an R package
@@ -1035,26 +1001,32 @@ $L$ with respect to the two parameters is $L u^2$. After integration,
 the marginal log likelihood can also have nonzero mixed derivatives
 because the factors share the same random effect.
 
-To estimate the covariance matrix `S`, use the same layout in
-`rescale_problem`.
+Use the same layout in both factors, the product and `rescale_problem`.
+This factory returns a model that owns both factors. You can move the
+model and integrate it after the factory returns.
 
 ``` cpp
 using namespace quadLik::gaussian;
-constexpr auto layout = quadLik::likelihood_outputs::value_gradient_hessian;
-factor first(.25), second(.5);
-quadLik::integrands::likelihood_product cluster({&first, &second}, layout);
-rescale_problem model(S, cluster, layout);
+auto make_model(const arma::mat &S) {
+  constexpr auto layout = quadLik::likelihood_outputs::value_gradient_hessian;
+  auto cluster = quadLik::integrands::likelihood_product(
+    layout, factor(.25), factor(.5));
+  return rescale_problem(S, std::move(cluster), layout);
+}
+
+auto model = make_model(S);
 auto result = quadLik::log_likelihood(hermite{order}, model, workspace,
                                       model.n_parameters());
 ```
 
 The parameter order is the first factor, the second factor and then the
 lower triangle of `S`, including the diagonal, in column order. Each
-off-diagonal derivative accounts for both symmetric entries. For
-gradients alone, use `quadLik::likelihood_outputs::value_gradient` in
-the factors and both wrappers. Supply the log likelihood and score for
-each factor. For known `S`, use `rescale_problem model(S, cluster)` and
-pass the number of conditional parameters to `log_likelihood()`.
+off-diagonal derivative accounts for both symmetric entries. For a value
+and gradient, use `quadLik::likelihood_outputs::value_gradient` in the
+factors, the product and `rescale_problem`. Supply the log likelihood
+and score for each factor. For known `S`, use
+`rescale_problem model(S, cluster)` and pass the number of conditional
+parameters to `log_likelihood()`.
 
 For shared coefficients, apply the chain rule to the combined gradient
 and Hessian. The installed agent guide shows how to check these
@@ -1081,3 +1053,59 @@ density correction. Do not add these terms in `eval_log()`.
 For signed functions or exact zeros with undefined log derivatives, use
 ordinary `eval()` for the whole integrand. Both `quadLik::eval()` and
 `quadLik::integrate()` return raw values for either interface.
+
+### Model ownership
+
+Products and Gaussian wrappers own their models by default. They copy
+named objects. Pass a temporary or use `std::move(model)` to transfer
+ownership. Use `auto` for the return type of a factory.
+
+For a fixed number of factors, use `likelihood_product(layout, a, b)`.
+The product stores the factors and their parameter counts inline. If the
+number of factors depends on the data, pass a vector of values. For
+different factor types, move a vector of
+`std::unique_ptr<quadLik::integrand>` into the product.
+
+`adaptive_model` uses the workspace to find the mode during
+construction. It keeps no reference to that workspace. For a custom mode
+search, `quadLik::gaussian::mode_problem` borrows the model and
+workspace for the duration of the search.
+
+### Borrow a model or its data for one evaluation
+
+In `integrate_cluster()`, the caller keeps the cluster alive until the
+function returns. Both wrappers can borrow their inputs with
+`std::cref()`.
+
+``` cpp
+using namespace quadLik::gaussian;
+rescale_problem problem(Sigma, std::cref(cluster));
+adaptive_model adapted(std::cref(problem), workspace);
+return quadLik::log_likelihood(hermite{k}, adapted, workspace, p);
+```
+
+Keep each borrowed model at a stable address with the same dimensions.
+Never return a wrapper that borrows a local model.
+
+With `std::cref(cluster)`, the wrapper borrows the model. The model
+still controls how it stores its data. For example, `poisson_cluster`
+copies `y`, `X` and `Z`. If the caller keeps those arrays alive during
+integration, you can change the member declarations to borrow them.
+
+``` cpp
+const arma::vec &y;
+const arma::vec fixed;
+const arma::mat &X;
+const arma::mat &Z;
+```
+
+Keep `fixed` by value because the constructor computes it from
+`X * beta`. Moving the model into a wrapper preserves its references.
+Pass named arrays and keep their backing memory alive and unchanged
+through integration. If you use workspace memory, finish integration
+before you release that memory.
+
+For each new parameter vector, rebuild the model. The covariance
+determines the scaling. The current likelihood and covariance determine
+the adaptive mode and curvature. You can reuse the workspace and the
+base quadrature rule.

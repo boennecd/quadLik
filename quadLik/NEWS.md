@@ -2,9 +2,18 @@
 
 This is the first release of quadLik.
 
-* The C++ wrapper `rescale_shift_problem` has been removed. For a Gaussian
-  mean `m`, use `rescale_problem` and evaluate your model at `m + v` for
-  each centered random effect vector `v`.
+* C++ likelihood products and Gaussian wrappers own their models by default.
+  You can return a model from a factory and integrate it later.
+  Pass factors directly to `likelihood_product(layout, first, second)`.
+  Use `std::cref` to borrow a live model explicitly.
+* To customize the mode search, set the fields you need in
+  `quadLik::gaussian::adaptive_options` and pass the object as the third
+  argument to `adaptive_model`. Omit it to use the defaults.
+* You can also use `std::cref` to borrow individual Armadillo inputs
+  in the survival, mixed logit and Weibull terms. Moving a term into
+  a Gaussian wrapper preserves these references.
+* For a Gaussian mean `m`, use `rescale_problem` and evaluate your model
+  at `m + v` for each centered random effect vector `v`.
 * For positive likelihoods, return the log likelihood in `eval_log()`.
   Add the score and then the full log Hessian only as needed.
   Use the same callback for each factor in

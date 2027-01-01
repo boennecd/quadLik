@@ -58,8 +58,8 @@ context("Likelihood products and Gaussian transformations") {
     simple_mem_stack<double> mem;
     mixed_mult_logit_term<false> logit1(eta1, which_cat1),
                                  logit2(eta2, which_cat2);
-    integrands::likelihood_product combined({&logit1, &logit2});
-    gaussian::rescale_problem problem(Sigma, combined);
+    integrands::likelihood_product combined(logit1, logit2);
+    gaussian::rescale_problem problem(Sigma, std::move(combined));
 
     std::vector<double> const point{0.185962568968534, 0.452962242998183, -0.259155992884189};
     // Independent R reference for the shifted log likelihood.
@@ -112,9 +112,9 @@ context("Likelihood products and Gaussian transformations") {
       mixed_mult_logit_term<false> logit_term1(eta1, which_cat1),
                                    logit_term2(eta2, which_cat2);
 
-      integrands::likelihood_product prob_comb({&logit_term1, &logit_term2});
-      gaussian::rescale_problem prob(Sigma, prob_comb);
-      gaussian::adaptive_problem prob_adap(prob, mem);
+      integrands::likelihood_product prob_comb(logit_term1, logit_term2);
+      gaussian::rescale_problem prob(Sigma, std::move(prob_comb));
+      gaussian::adaptive_model prob_adap(std::move(prob), mem);
 
       auto res = integrate(dat, prob_adap, mem);
       expect_true(res.size() == 1);
@@ -124,9 +124,9 @@ context("Likelihood products and Gaussian transformations") {
     mixed_mult_logit_term<true> logit_term1(eta1, which_cat1),
                                 logit_term2(eta2, which_cat2);
 
-    integrands::likelihood_product prob_comb({&logit_term1, &logit_term2});
-    gaussian::rescale_problem prob(Sigma, prob_comb, likelihood_outputs::value_gradient);
-    gaussian::adaptive_problem prob_adap(prob, mem);
+    integrands::likelihood_product prob_comb(logit_term1, logit_term2);
+    gaussian::rescale_problem prob(Sigma, std::move(prob_comb), likelihood_outputs::value_gradient);
+    gaussian::adaptive_model prob_adap(std::move(prob), mem);
 
     auto res = integrate(dat, prob_adap, mem);
 

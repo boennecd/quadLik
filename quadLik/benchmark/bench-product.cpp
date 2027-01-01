@@ -42,14 +42,23 @@ struct poisson final : integrand {
     double const eta = b + z1*u[0] + z2*u[1];
     return y*eta - std::exp(eta);
   }
-  double log_integrand_grad_wrt_point(double const *u, double *g,
-                            simple_mem_stack<double> &) const override {
+#ifdef RAW_FACTORS
+  double log_integrand_grad(
+#else
+  double log_integrand_grad_wrt_point(
+#endif
+      double const *u, double *g, simple_mem_stack<double> &) const override {
     double const eta = b + z1*u[0] + z2*u[1], mu = std::exp(eta);
     g[0] = z1*(y-mu);
     g[1] = z2*(y-mu);
     return y*eta - mu;
   }
-  void log_integrand_hess_wrt_point(double const *u, double *h, simple_mem_stack<double> &) const override {
+#ifdef RAW_FACTORS
+  void log_integrand_hess(
+#else
+  void log_integrand_hess_wrt_point(
+#endif
+      double const *u, double *h, simple_mem_stack<double> &) const override {
     double const m = -std::exp(b + z1*u[0] + z2*u[1]);
     h[0] = m*z1*z1;
     h[1] = h[2] = m*z1*z2;
@@ -65,12 +74,22 @@ int main() {
     for(bool adaptive : {false, true}) {
       std::vector<poisson> factors;
       for(int j = 0; j < 10; ++j) factors.emplace_back(j, loading);
+#ifdef RAW_FACTORS
       std::vector<integrand const *> inputs;
       for(auto const &f : factors) inputs.push_back(&f);
       integrands::likelihood_product product(inputs, full);
+#else
+      integrands::likelihood_product product(full, std::move(factors));
+#endif
       auto compute = [&]() {
-        if(adaptive)
-          return log_likelihood(hermite{12}, adaptive_problem(product, mem), mem, 10);
+        if(adaptive) {
+#ifdef RAW_FACTORS
+          adaptive_problem adapted(product, mem);
+#else
+          adaptive_model adapted(std::cref(product), mem);
+#endif
+          return log_likelihood(hermite{12}, adapted, mem, 10);
+        }
         return log_likelihood(hermite{12}, product, mem, 10);
       };
       auto result = compute();

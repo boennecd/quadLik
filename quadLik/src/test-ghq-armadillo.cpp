@@ -80,7 +80,7 @@ context("Armadillo quadrature interface") {
       }
     } legacy;
     arma::mat covariance(1, 1, arma::fill::value(4.));
-    gaussian::rescale_problem model(covariance, legacy);
+    gaussian::rescale_problem model(covariance, std::cref(legacy));
     simple_mem_stack<double> mem;
     double *input = mem.get(1);
     *input = 3.;
@@ -154,7 +154,7 @@ context("Armadillo quadrature interface") {
   test_that("adaptive quadrature uses the Armadillo derivative callbacks") {
     gaussian_problem problem;
     simple_mem_stack<double> mem;
-    gaussian::adaptive_problem const adaptive(problem, mem);
+    gaussian::adaptive_model const adaptive(problem, mem);
     // The expectation of exp(-x'x) under a two-dimensional standard normal
     // is 1/3. The adaptive rule is exact because its transformed integrand
     // is constant. The post-processing adds 1.
@@ -174,7 +174,7 @@ context("Armadillo quadrature interface") {
   test_that("saved Armadillo results own the transformed points and signed masses") {
     gaussian_problem problem;
     simple_mem_stack<double> mem;
-    gaussian::adaptive_problem const adaptive(problem, mem);
+    gaussian::adaptive_model const adaptive(std::cref(problem), mem);
     auto saved = integrate_with_contributions(gaussian::genz_keister{5}, adaptive, mem, 0, 7);
     expect_true(problem.last_batch_size == 2);
     // Reuse the workspace before reading the first result.

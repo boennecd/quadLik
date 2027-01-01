@@ -5,19 +5,23 @@
 namespace quadLik {
 
 template<bool comp_grad>
+template<class Eta, class Weights, class Matrix>
 expected_survival_term<comp_grad>::expected_survival_term
-  (arma::vec const &eta, arma::vec const &weights, arma::mat const &M):
-  integrand(likelihood_outputs::value_gradient), eta{eta}, weights{weights}, M{M} {
-    if(eta.n_elem != weights.n_elem)
-      throw std::invalid_argument("eta.n_elem != weights.n_elem");
-    else if(eta.n_elem != M.n_rows)
-      throw std::invalid_argument("eta.n_elem != M.n_rows");
-  }
+  (Eta const &eta, Weights const &weights, Matrix const &M):
+  integrand(likelihood_outputs::value_gradient),
+  offsets(eta), quadrature_weights(weights), design(M) {
+  if(offsets.get().n_elem != quadrature_weights.get().n_elem)
+    throw std::invalid_argument("eta.n_elem != weights.n_elem");
+  if(offsets.get().n_elem != design.get().n_rows)
+    throw std::invalid_argument("eta.n_elem != M.n_rows");
+}
 
 template<bool comp_grad>
 void expected_survival_term<comp_grad>::eval_log
   (double const *points, size_t const n_points, double * __restrict__ outs,
    simple_mem_stack<double> &mem) const {
+  auto const &eta = offsets.get(), &weights = quadrature_weights.get();
+  auto const &M = design.get();
   simple_mem_stack<double>::scope scratch(mem);
   size_t const n_lps = M.n_rows;
   double * const lps = comp_grad ? outs + n_points : mem.get(n_lps * n_points);
@@ -63,6 +67,8 @@ void expected_survival_term<comp_grad>::eval_log
 template<bool comp_grad>
 double expected_survival_term<comp_grad>::log_integrand
   (double const *point, simple_mem_stack<double> &mem) const {
+  auto const &eta = offsets.get(), &weights = quadrature_weights.get();
+  auto const &M = design.get();
   simple_mem_stack<double>::scope scratch(mem);
   size_t const n_lps = M.n_rows;
   double * const __restrict__ lp{mem.get(n_lps)};
@@ -88,6 +94,8 @@ template<bool comp_grad>
 double expected_survival_term<comp_grad>::log_integrand_grad_wrt_point
   (double const *point, double * __restrict__ grad,
    simple_mem_stack<double> &mem) const {
+  auto const &eta = offsets.get(), &weights = quadrature_weights.get();
+  auto const &M = design.get();
   simple_mem_stack<double>::scope scratch(mem);
   size_t const n_lps = M.n_rows;
   double * const __restrict__ lp{mem.get(n_lps)};
@@ -123,6 +131,8 @@ double expected_survival_term<comp_grad>::log_integrand_grad_wrt_point
 template<bool comp_grad>
 void expected_survival_term<comp_grad>::log_integrand_hess_wrt_point
   (double const *point, double *hess, simple_mem_stack<double> &mem) const {
+  auto const &eta = offsets.get(), &weights = quadrature_weights.get();
+  auto const &M = design.get();
   simple_mem_stack<double>::scope scratch(mem);
   size_t const n_lps = M.n_rows;
   double * const __restrict__ lp{mem.get(n_lps)};
