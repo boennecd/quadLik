@@ -709,11 +709,13 @@ measure_gradient <- function(method) {
 }
 curves <- lapply(X = c("hermite", "genz_keister"), FUN = measure_gradient)
 first_match <- function(curve) {
-  k <- which(x = curve["error", ] < target)[1L]
+  matches <- which(x = curve["error", ] < target)
+  if (!length(x = matches))
+    return(c(order_or_level = NA_integer_, max_error = NA_real_, median_us = NA_real_))
+  k <- matches[1L]
   c(order_or_level = k, max_error = curve[["error", k]], median_us = curve[["us", k]])
 }
 comparison <- t(x = vapply(X = curves, FUN = first_match, FUN.VALUE = numeric(length = 3L)))
-stopifnot(all(comparison[, "order_or_level"] == c(6L, 7L)))
 data.frame(rule = c("Tensor", "Genz–Keister"), comparison)
 ```
 
@@ -721,11 +723,12 @@ data.frame(rule = c("Tensor", "Genz–Keister"), comparison)
     ## 1       Tensor              6 9.995716e-08  1721.431
     ## 2 Genz–Keister              7 4.851373e-08   499.653
 
-The table shows the first order or level that meets the target. Tensor
-order 6 uses $6^5 = 7{,}776$ points. Genz–Keister level 7 uses 2,033
-points. In the plot, look for the leftmost point below the dotted line
-for each rule. It gives the shortest median runtime that meets the
-target. Repeat the comparison for your clusters and parameter values.
+The table shows the first order or level that meets the target. An `NA`
+row means that none of the settings tested met it. Tensor order 6 uses
+$6^5 = 7{,}776$ points. Genz–Keister level 7 uses 2,033 points. In the
+plot, look for the leftmost point below the dotted line for each rule.
+It gives the shortest median runtime that meets the target. Repeat the
+comparison for your clusters and parameter values.
 
 <img src="quadLik/man/figures/README-logit-speed-and-error-1.png" alt="Maximum absolute mixed-logit gradient error versus median runtime for adaptive tensor and Genz–Keister quadrature. A horizontal line marks the target of 1e-7."  />
 

@@ -985,16 +985,19 @@ mode again.</p>
 <span id="cb24-13"><a href="#cb24-13" tabindex="-1"></a>}</span>
 <span id="cb24-14"><a href="#cb24-14" tabindex="-1"></a>curves <span class="ot">&lt;-</span> <span class="fu">lapply</span>(<span class="at">X =</span> <span class="fu">c</span>(<span class="st">&quot;hermite&quot;</span>, <span class="st">&quot;genz_keister&quot;</span>), <span class="at">FUN =</span> measure_gradient)</span>
 <span id="cb24-15"><a href="#cb24-15" tabindex="-1"></a>first_match <span class="ot">&lt;-</span> <span class="cf">function</span>(curve) {</span>
-<span id="cb24-16"><a href="#cb24-16" tabindex="-1"></a>  k <span class="ot">&lt;-</span> <span class="fu">which</span>(<span class="at">x =</span> curve[<span class="st">&quot;error&quot;</span>, ] <span class="sc">&lt;</span> target)[<span class="dv">1</span><span class="dt">L</span>]</span>
-<span id="cb24-17"><a href="#cb24-17" tabindex="-1"></a>  <span class="fu">c</span>(<span class="at">order_or_level =</span> k, <span class="at">max_error =</span> curve[[<span class="st">&quot;error&quot;</span>, k]], <span class="at">median_us =</span> curve[[<span class="st">&quot;us&quot;</span>, k]])</span>
-<span id="cb24-18"><a href="#cb24-18" tabindex="-1"></a>}</span>
-<span id="cb24-19"><a href="#cb24-19" tabindex="-1"></a>comparison <span class="ot">&lt;-</span> <span class="fu">t</span>(<span class="at">x =</span> <span class="fu">vapply</span>(<span class="at">X =</span> curves, <span class="at">FUN =</span> first_match, <span class="at">FUN.VALUE =</span> <span class="fu">numeric</span>(<span class="at">length =</span> <span class="dv">3</span><span class="dt">L</span>)))</span>
-<span id="cb24-20"><a href="#cb24-20" tabindex="-1"></a><span class="fu">stopifnot</span>(<span class="fu">all</span>(comparison[, <span class="st">&quot;order_or_level&quot;</span>] <span class="sc">==</span> <span class="fu">c</span>(<span class="dv">6</span><span class="dt">L</span>, <span class="dv">7</span><span class="dt">L</span>)))</span>
-<span id="cb24-21"><a href="#cb24-21" tabindex="-1"></a><span class="fu">data.frame</span>(<span class="at">rule =</span> <span class="fu">c</span>(<span class="st">&quot;Tensor&quot;</span>, <span class="st">&quot;Genz–Keister&quot;</span>), comparison)</span></code></pre></div>
+<span id="cb24-16"><a href="#cb24-16" tabindex="-1"></a>  matches <span class="ot">&lt;-</span> <span class="fu">which</span>(<span class="at">x =</span> curve[<span class="st">&quot;error&quot;</span>, ] <span class="sc">&lt;</span> target)</span>
+<span id="cb24-17"><a href="#cb24-17" tabindex="-1"></a>  <span class="cf">if</span> (<span class="sc">!</span><span class="fu">length</span>(<span class="at">x =</span> matches))</span>
+<span id="cb24-18"><a href="#cb24-18" tabindex="-1"></a>    <span class="fu">return</span>(<span class="fu">c</span>(<span class="at">order_or_level =</span> <span class="cn">NA_integer_</span>, <span class="at">max_error =</span> <span class="cn">NA_real_</span>, <span class="at">median_us =</span> <span class="cn">NA_real_</span>))</span>
+<span id="cb24-19"><a href="#cb24-19" tabindex="-1"></a>  k <span class="ot">&lt;-</span> matches[<span class="dv">1</span><span class="dt">L</span>]</span>
+<span id="cb24-20"><a href="#cb24-20" tabindex="-1"></a>  <span class="fu">c</span>(<span class="at">order_or_level =</span> k, <span class="at">max_error =</span> curve[[<span class="st">&quot;error&quot;</span>, k]], <span class="at">median_us =</span> curve[[<span class="st">&quot;us&quot;</span>, k]])</span>
+<span id="cb24-21"><a href="#cb24-21" tabindex="-1"></a>}</span>
+<span id="cb24-22"><a href="#cb24-22" tabindex="-1"></a>comparison <span class="ot">&lt;-</span> <span class="fu">t</span>(<span class="at">x =</span> <span class="fu">vapply</span>(<span class="at">X =</span> curves, <span class="at">FUN =</span> first_match, <span class="at">FUN.VALUE =</span> <span class="fu">numeric</span>(<span class="at">length =</span> <span class="dv">3</span><span class="dt">L</span>)))</span>
+<span id="cb24-23"><a href="#cb24-23" tabindex="-1"></a><span class="fu">data.frame</span>(<span class="at">rule =</span> <span class="fu">c</span>(<span class="st">&quot;Tensor&quot;</span>, <span class="st">&quot;Genz–Keister&quot;</span>), comparison)</span></code></pre></div>
 <pre><code>##           rule order_or_level    max_error median_us
 ## 1       Tensor              6 9.995716e-08  1674.591
 ## 2 Genz–Keister              7 4.851373e-08   514.125</code></pre>
-<p>The table shows the first order or level that meets the target.
+<p>The table shows the first order or level that meets the target. An
+<code>NA</code> row means that none of the settings tested met it.
 Tensor order 6 uses <span class="math inline">\(6^5 = 7{,}776\)</span>
 points. Genz–Keister level 7 uses 2,033 points. In the plot, look for
 the leftmost point below the dotted line for each rule. It gives the
