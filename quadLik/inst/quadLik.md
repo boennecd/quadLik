@@ -32,7 +32,7 @@ weights directly in R, as in the first example below.
 
 Use R 4.4.0 or later and the R package build tools for your platform.
 Install the development version from GitHub with `remotes`. Include the
-suggested packages to run the benchmarks. The package includes an HTML
+suggested packages to run all the examples. The package includes an HTML
 copy of this guide.
 
 ``` r
@@ -619,9 +619,7 @@ Figure — Absolute Poisson likelihood error versus median runtime for fixed and
 The plot uses selected levels. The signed sparse-grid error can rise on
 refinement. On this cluster, adaptive Genz–Keister has absolute
 likelihood error about $2.7 \times 10^{-8}$ at level 6 and
-$6.9 \times 10^{-7}$ at level 8. The
-[benchmarks](https://github.com/boennecd/quadLik/blob/main/quadLik/benchmark/README.md) show how to compare all 16
-levels with a finer tensor rule.
+$6.9 \times 10^{-7}$ at level 8.
 
 ### Check the accuracy of the derivatives
 

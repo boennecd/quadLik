@@ -366,7 +366,7 @@ and weights directly in R, as in the first example below.</p>
 <h2>Install</h2>
 <p>Use R 4.4.0 or later and the R package build tools for your platform.
 Install the development version from GitHub with <code>remotes</code>.
-Include the suggested packages to run the benchmarks. The package
+Include the suggested packages to run all the examples. The package
 includes an HTML copy of this guide.</p>
 <div class="sourceCode" id="cb1"><pre class="sourceCode r"><code class="sourceCode r"><span id="cb1-1"><a href="#cb1-1" tabindex="-1"></a><span class="cf">if</span> (<span class="sc">!</span><span class="fu">requireNamespace</span>(<span class="at">package =</span> <span class="st">&quot;remotes&quot;</span>, <span class="at">quietly =</span> <span class="cn">TRUE</span>))</span>
 <span id="cb1-2"><a href="#cb1-2" tabindex="-1"></a>  <span class="fu">install.packages</span>(<span class="at">pkgs =</span> <span class="st">&quot;remotes&quot;</span>)</span>
@@ -913,8 +913,7 @@ runtime. Points at the reference discrepancy are unresolved.</p>
 on refinement. On this cluster, adaptive Genz–Keister has absolute
 likelihood error about <span class="math inline">\(2.7 \times
 10^{-8}\)</span> at level 6 and <span class="math inline">\(6.9 \times
-10^{-7}\)</span> at level 8. The <a href="https://github.com/boennecd/quadLik/blob/main/quadLik/benchmark/README.md">benchmarks</a>
-show how to compare all 16 levels with a finer tensor rule.</p>
+10^{-7}\)</span> at level 8.</p>
 <div id="check-the-accuracy-of-the-derivatives" class="section level3">
 <h3>Check the accuracy of the derivatives</h3>
 <p>A rule can give an accurate likelihood while the score or Hessian
