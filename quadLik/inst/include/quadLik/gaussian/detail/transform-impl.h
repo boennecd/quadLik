@@ -158,8 +158,8 @@ inline adaptive_model<Model, Transform>::adaptive_model(
 
 template<class Model, class Transform>
 template<class T>
-inline adaptive_model<Model, Transform>::adaptive_model(T &&inner, Transform const &map):
-  model(std::forward<T>(inner)), mapping(map) {
+inline adaptive_model<Model, Transform>::adaptive_model(T &&inner, Transform map):
+  model(std::forward<T>(inner)), mapping(std::move(map)) {
   if(problem().n_vars() != transform().n_vars())
     throw std::invalid_argument("Gaussian transform dimension differs from the problem");
   log_outputs = problem().log_layout();

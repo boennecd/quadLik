@@ -110,6 +110,26 @@ context("Joint likelihood derivatives") {
     expect_true(std::abs(value(borrowed) - std::exp(.045)) < 1e-13);
   }
 
+  test_that("temporary wrappers return owned transforms and transfer large factors") {
+    constexpr size_t d = 17;
+    exponential term(arma::zeros<arma::vec>(d));
+    adaptive_transform map(term.b, arma::eye(d, d));
+    auto const *factor = map.lower_factor().memptr();
+    adaptive_model owned(std::cref(term), std::move(map));
+    expect_true(owned.transform().lower_factor().memptr() == factor);
+
+    using wrapper = decltype(owned);
+    static_assert(std::is_same_v<decltype(std::move(owned).transform()), adaptive_transform>);
+    static_assert(std::is_same_v<decltype(std::declval<wrapper const &&>().transform()),
+                                 adaptive_transform>);
+    auto const &saved = std::move(owned).transform();
+    expect_true(saved.lower_factor().memptr() == factor);
+    auto const &copy = adaptive_model(term, std::cref(saved)).transform();
+    expect_true(copy.lower_factor().memptr() != factor);
+    expect_true(arma::approx_equal(copy.lower_factor(), arma::eye(d, d), "absdiff", 0.));
+    expect_true(arma::approx_equal(saved.lower_factor(), arma::eye(d, d), "absdiff", 0.));
+  }
+
   test_that("models can borrow a complete transform independently of the integrand") {
     simple_mem_stack<double> mem;
     exponential value({.5}, false), second({.5});

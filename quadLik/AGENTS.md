@@ -71,6 +71,7 @@ The repository's `AGENTS.md` is a symlink to this file.
   for each input. Borrow a complete validated object when its parts share
   cached state, such as a factor and its log determinant.
 - Document lifetimes, address stability and which inputs must stay unchanged.
+  Check accessors on temporary owners so they cannot lend dangling references.
   Test that owners survive the original inputs, moves preserve the result
   and borrowers use the original object. Measure allocations or timings
   before claiming a performance gain.

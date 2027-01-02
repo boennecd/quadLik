@@ -5,6 +5,7 @@
 #include "../quadrature.h"
 #include <armadillo>
 #include <type_traits>
+#include <utility>
 #include "../detail/blas.h"
 #include <psqn-bfgs.h>
 
@@ -71,8 +72,10 @@ public:
   adaptive_transform(arma::vec const &mode, arma::mat const &lower_factor);
 
   size_t n_vars() const { return mu.n_elem; }
-  arma::vec const &mode() const { return mu; }
-  arma::mat const &lower_factor() const { return L; }
+  arma::vec const &mode() const & { return mu; }
+  arma::vec mode() const && { return mu; }
+  arma::mat const &lower_factor() const & { return L; }
+  arma::mat lower_factor() const && { return L; }
   double log_det() const { return log_jacobian; }
   adaptation_status status() const { return state; }
 
@@ -108,11 +111,14 @@ public:
   adaptive_model(T &&problem, simple_mem_stack<double> &mem,
                  adaptive_options const &options = {});
 
-  /// Reuse a transform without refitting. Only the input dimension must match.
+  /// Copy, move or explicitly borrow a prepared transform of matching dimension.
   template<class T>
-  adaptive_model(T &&problem, Transform const &map);
+  adaptive_model(T &&problem, Transform map);
 
-  adaptive_transform const &transform() const { return mapping; }
+  /// Only a live wrapper can lend its transform.
+  adaptive_transform const &transform() const & { return mapping; }
+  adaptive_transform transform() && { return std::move(mapping); }
+  adaptive_transform transform() const && { return mapping; }
   size_t n_vars() const override { return transform().n_vars(); }
   size_t n_out() const override { return v_n_out; }
 
