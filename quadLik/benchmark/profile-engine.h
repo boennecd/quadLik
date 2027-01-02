@@ -20,7 +20,7 @@ void observe(void const *x, void const *w) {
 Rcpp::DataFrame profile(integrand const &model, int coarse, int fine,
                         Rcpp::IntegerVector orders, int repeats) {
   simple_mem_stack<double> mem;
-  gaussian::adaptive_problem adapted(model, mem);
+  gaussian::adaptive_model adapted(std::cref(model), mem);
   auto const reference = integrate(gaussian::hermite{fine}, adapted, mem);
   auto const check = integrate(gaussian::hermite{coarse}, adapted, mem);
   auto error = [&](std::vector<double> const &value, size_t begin, size_t end) {
@@ -57,7 +57,7 @@ Rcpp::DataFrame profile(integrand const &model, int coarse, int fine,
         if(stage_id == 11 || stage_id == 13) gaussian::clear_genz_keister_cache();
         auto start = clock_type::now();
         switch(stage_id) {
-          case 0: { gaussian::adaptive_problem fit(model, mem); observe(&fit, &fit); break; }
+          case 0: { gaussian::adaptive_model fit(std::cref(model), mem); observe(&fit, &fit); break; }
           case 1:
             gaussian::detail::visit_tensor_batches(
               {tensor.nodes, tensor.weights, tensor.n_nodes}, model.n_vars(), model.n_out(), mem, default_batch_size,
@@ -68,15 +68,15 @@ Rcpp::DataFrame profile(integrand const &model, int coarse, int fine,
           case 4: result = integrate(tensor, adapted, mem); break;
           case 5: result = integrate(nested, model, mem); break;
           case 6: result = integrate(nested, adapted, mem); break;
-          case 7: { gaussian::adaptive_problem fit(model, mem); result = integrate(tensor, fit, mem); break; }
-          case 8: { gaussian::adaptive_problem fit(model, mem); result = integrate(nested, fit, mem); break; }
+          case 7: { gaussian::adaptive_model fit(std::cref(model), mem); result = integrate(tensor, fit, mem); break; }
+          case 8: { gaussian::adaptive_model fit(std::cref(model), mem); result = integrate(nested, fit, mem); break; }
           case 9: {
-            gaussian::adaptive_problem fit(model, mem);
+            gaussian::adaptive_model fit(std::cref(model), mem);
             result = integrate(gaussian::make_genz_keister_grid(model.n_vars(), k), fit, mem);
             break;
           }
           case 10: case 11: {
-            gaussian::adaptive_problem fit(model, mem);
+            gaussian::adaptive_model fit(std::cref(model), mem);
             result = integrate(*gaussian::cached_genz_keister(model.n_vars(), k), fit, mem);
             break;
           }

@@ -3,8 +3,13 @@
 #define QUADLIK_QUADRATURE_H
 
 #include "simple-mem-stack.h"
-#include <utility>
+#include <array>
 #include <functional>
+#include <memory>
+#include <tuple>
+#include <type_traits>
+#include <utility>
+#include <vector>
 #include <algorithm>
 #include <cmath>
 #include <numeric>
@@ -344,21 +349,92 @@ inline void integrand::eval(double const *points, size_t n, double * __restrict_
   likelihood_detail::exponentiate(out, n, n_out(), *log_outputs);
 }
 
+namespace likelihood_detail {
+// A conversion to a temporary factor would leave a dangling reference.
+inline integrand const &as_integrand(integrand const &value) { return value; }
+inline integrand const &as_integrand(integrand const &&) = delete;
+
+// Visit the current members in parameter order. No addresses survive a move.
+template<class... Factors>
+struct factor_list {
+  // When moving the tuple, copy a factor that explicitly deletes its move
+  // constructor. A const rvalue selects its copy constructor instead.
+  std::tuple<std::conditional_t<std::is_move_constructible_v<Factors>,
+                                Factors, Factors const>...> values;
+  std::array<size_t, sizeof...(Factors)> counts;
+
+  template<class... Args>
+  explicit factor_list(Args&&... factors): values(std::forward<Args>(factors)...) {}
+
+  template<class Visit>
+  void each(Visit visit) const {
+    std::apply([&](auto const &...factor) { (visit(as_integrand(factor)), ...); }, values);
+  }
+};
+
+// std::vector declares a copy constructor even for move-only elements.
+// Propagate the element constraint so an outer vector can move the model.
+template<bool Copyable>
+struct factor_copy {};
+
+template<>
+struct factor_copy<false> {
+  factor_copy() = default;
+  factor_copy(factor_copy const &) = delete;
+  factor_copy(factor_copy &&) = default;
+  factor_copy &operator=(factor_copy &&) = default;
+};
+
+template<class T>
+struct factor_list<std::vector<T>> : factor_copy<std::is_copy_constructible_v<T>> {
+  std::vector<T> values;
+  std::vector<size_t> counts;
+
+  explicit factor_list(std::vector<T> factors):
+    values(std::move(factors)), counts(values.size()) {}
+
+  template<class Factor>
+  static integrand const &get(Factor const &value) { return as_integrand(value); }
+
+  template<class Factor>
+  static integrand const &get(std::unique_ptr<Factor> const &value) {
+    if(!value) throw std::invalid_argument("Null likelihood factor");
+    return as_integrand(*value);
+  }
+
+  template<class Visit>
+  void each(Visit visit) const {
+    for(auto const &factor : values) visit(get(factor));
+  }
+};
+
+} // namespace likelihood_detail
+
 namespace integrands {
 
 /// Sum conditional log likelihoods in factor order. Each factor supplies
 /// its own parameter block. Map shared parameters after integration.
+/// Pass concrete factors separately for inline storage or pass a vector of
+/// values or unique pointers. Copy lvalues, move rvalues and borrow with
+/// std::cref. Borrowed objects must outlive the product and its copies.
+/// Supply log Hessians directly. The gradient layout also supports linear
+/// post-processing. Value-only factors work with either layout.
+template<class... Factors>
 class likelihood_product final : public integrand {
-  std::vector<integrand const *> problems;
-  std::vector<size_t> counts;
+  // A forwarding factory can explicitly supply reference types.
+  likelihood_detail::factor_list<std::decay_t<Factors>...> factors;
   size_t v_n_vars = 0, v_n_out = 1, max_width = 0;
 
 public:
-  /// The caller owns the factors. Supply full Hessians directly. The gradient
-  /// layout also supports linear post-processing of each factor's derivatives.
-  /// Value-only factors work with either layout.
-  likelihood_product(std::vector<integrand const *> const &problems,
-                     likelihood_outputs layout = likelihood_outputs::value_gradient);
+  // Forward straight into storage. Leave copying the product itself to
+  // its copy constructor, including for a product with just one factor.
+  template<class... Args, std::enable_if_t<sizeof...(Args) == sizeof...(Factors) &&
+    (!std::is_same_v<likelihood_product, std::decay_t<Args>> && ...), int> = 0>
+  explicit likelihood_product(Args&&... values):
+    likelihood_product(likelihood_outputs::value_gradient, std::forward<Args>(values)...) {}
+
+  template<class... Args>
+  likelihood_product(likelihood_outputs layout, Args&&... values);
 
   size_t n_vars() const override { return v_n_vars; }
   size_t n_out() const override { return v_n_out; }
@@ -379,6 +455,12 @@ public:
     (double const *point, double *hess,
      simple_mem_stack<double> &mem) const override;
 };
+
+template<class... Factors>
+likelihood_product(Factors...) -> likelihood_product<Factors...>;
+
+template<class... Factors>
+likelihood_product(likelihood_outputs, Factors...) -> likelihood_product<Factors...>;
 
 } // namespace integrands
 } // namespace quadLik

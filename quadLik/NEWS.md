@@ -2,9 +2,18 @@
 
 This is the first release of quadLik.
 
-* The C++ wrapper `rescale_shift_problem` has been removed. For a Gaussian
-  mean `m`, use `rescale_problem` and evaluate your model at `m + v` for
-  each centered random effect vector `v`.
+* C++ likelihood products and Gaussian wrappers own their models by default.
+  You can return a model from a factory and integrate it later.
+  Pass factors directly to `likelihood_product(layout, first, second)`.
+  Use `std::cref` to borrow a live model explicitly.
+* To customize the mode search, set the fields you need in
+  `quadLik::gaussian::adaptive_options` and pass the object as the third
+  argument to `adaptive_model` or `adaptive_transform`. Omit it to use the defaults.
+* You can also use `std::cref` to borrow individual Armadillo inputs
+  in the survival, mixed logit and Weibull terms. Moving a term into
+  a Gaussian wrapper preserves these references.
+* For a Gaussian mean `m`, use `rescale_problem` and evaluate your model
+  at `m + v` for each centered random effect vector `v`.
 * For positive likelihoods, return the log likelihood in `eval_log()`.
   Add the score and then the full log Hessian only as needed.
   Use the same callback for each factor in
@@ -23,9 +32,8 @@ This is the first release of quadLik.
   transformed points and their weighted contributions to one output.
   Use `quadLik::integrate_with_contributions()` to allocate and return
   the sums, points and masses as Armadillo objects.
-
 * Use `quadLik::gaussian::adaptive_transform` to fit a Gaussian transform
   once or supply a mode and lower triangular factor. Reuse it across
   integrands and check for fallback to fixed nodes. For a log layout,
-  `adaptive_problem` adds the correction to the log likelihood before
+  `adaptive_model` adds the correction to the log likelihood before
   the rule scales the batch.

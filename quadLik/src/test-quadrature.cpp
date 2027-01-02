@@ -61,8 +61,8 @@ context("Likelihood products and Gaussian transformations") {
     simple_mem_stack<double> mem;
     mixed_mult_logit_term<false> logit1(eta1, which_cat1),
                                  logit2(eta2, which_cat2);
-    integrands::likelihood_product combined({&logit1, &logit2});
-    gaussian::rescale_problem problem(Sigma, combined);
+    integrands::likelihood_product combined(logit1, logit2);
+    gaussian::rescale_problem problem(Sigma, std::move(combined));
 
     std::vector<double> const point{0.185962568968534, 0.452962242998183, -0.259155992884189};
     // Independent R reference for the shifted log likelihood.
@@ -115,9 +115,9 @@ context("Likelihood products and Gaussian transformations") {
       mixed_mult_logit_term<false> logit_term1(eta1, which_cat1),
                                    logit_term2(eta2, which_cat2);
 
-      integrands::likelihood_product prob_comb({&logit_term1, &logit_term2});
-      gaussian::rescale_problem prob(Sigma, prob_comb);
-      gaussian::adaptive_problem prob_adap(prob, mem);
+      integrands::likelihood_product prob_comb(logit_term1, logit_term2);
+      gaussian::rescale_problem prob(Sigma, std::move(prob_comb));
+      gaussian::adaptive_model prob_adap(std::move(prob), mem);
 
       auto res = integrate(dat, prob_adap, mem);
       expect_true(res.size() == 1);
@@ -127,9 +127,9 @@ context("Likelihood products and Gaussian transformations") {
     mixed_mult_logit_term<true> logit_term1(eta1, which_cat1),
                                 logit_term2(eta2, which_cat2);
 
-    integrands::likelihood_product prob_comb({&logit_term1, &logit_term2});
-    gaussian::rescale_problem prob(Sigma, prob_comb, likelihood_outputs::value_gradient);
-    gaussian::adaptive_problem prob_adap(prob, mem);
+    integrands::likelihood_product prob_comb(logit_term1, logit_term2);
+    gaussian::rescale_problem prob(Sigma, std::move(prob_comb), likelihood_outputs::value_gradient);
+    gaussian::adaptive_model prob_adap(std::move(prob), mem);
 
     auto res = integrate(dat, prob_adap, mem);
 
@@ -337,7 +337,7 @@ context("Reusable Gaussian transforms") {
     invalid(center, {{1., 0.}, {0., -1.}});
     gaussian_kernel f(1, 0., false);
     adaptive_transform const map(center, eye);
-    CATCH_REQUIRE_THROWS_AS(adaptive_problem(f, map), std::invalid_argument);
+    CATCH_REQUIRE_THROWS_AS(adaptive_model(f, map), std::invalid_argument);
     simple_mem_stack<double> mem;
     gaussian_kernel empty(0, 0., false);
     CATCH_REQUIRE_THROWS_AS(adaptive_transform(empty, mem), std::invalid_argument);
@@ -361,7 +361,7 @@ context("Reusable Gaussian transforms") {
       }
     } f;
     simple_mem_stack<double> mem;
-    auto check = [&](adaptive_problem const &problem, adaptation_status expected) {
+    auto check = [&](auto const &problem, adaptation_status expected) {
       auto const &map = problem.transform();
       expect_true(map.status() == expected);
       expect_true(map.mode().is_zero());
@@ -370,12 +370,15 @@ context("Reusable Gaussian transforms") {
       expect_true(map.log_det() == 0.);
       expect_true(std::abs(integrate(hermite{5}, problem, mem)[0] - 1.) < 1e-14);
     };
-    check(adaptive_problem(f, mem), adaptation_status::success);
-    check(adaptive_problem(f, mem, 1e-6, 0), adaptation_status::optimizer_failure);
+    check(adaptive_model(f, mem), adaptation_status::success);
+    adaptive_options limited;
+    limited.max_it = 0;
+    check(adaptive_model(f, mem, limited), adaptation_status::optimizer_failure);
+    expect_true(adaptive_transform(f, mem, limited).status() == adaptation_status::optimizer_failure);
     double const inf = std::numeric_limits<double>::infinity();
     for(double h : {1., 2., inf, -inf, std::numeric_limits<double>::quiet_NaN()}) {
       f.curvature[0] = h;
-      check(adaptive_problem(f, mem), adaptation_status::invalid_curvature);
+      check(adaptive_model(f, mem), adaptation_status::invalid_curvature);
     }
 
     // At a stationary point, vary only the Hessian returned by the callback.
@@ -403,11 +406,11 @@ context("Reusable Gaussian transforms") {
       expect_true(adaptive_transform(f, mem).status() == adaptation_status::success);
     }
     f.curvature(0,1) = 1.01;
-    check(adaptive_problem(f, mem), adaptation_status::invalid_curvature);
+    check(adaptive_model(f, mem), adaptation_status::invalid_curvature);
     f.curvature(0,1) = inf;
-    check(adaptive_problem(f, mem), adaptation_status::invalid_curvature);
+    check(adaptive_model(f, mem), adaptation_status::invalid_curvature);
     f.curvature = {{0., 2.}, {2., 0.}};
-    check(adaptive_problem(f, mem), adaptation_status::invalid_curvature);
+    check(adaptive_model(f, mem), adaptation_status::invalid_curvature);
   }
 
   test_that("one fit serves both rules, different output counts and independent workers") {
@@ -427,7 +430,8 @@ context("Reusable Gaussian transforms") {
       }
 
       adaptive_transform const restored(fitted.mode(), fitted.lower_factor());
-      adaptive_problem const one(value, fitted), both(score, restored);
+      adaptive_model const one(std::cref(value), fitted);
+      adaptive_model const both(std::cref(score), restored);
       auto const gh = hermite_rule(5);
       auto const gk = make_genz_keister_grid(d, 5, 2);
       double const expected = std::exp(-.5*a*a/(1+d))/std::sqrt(1+d);

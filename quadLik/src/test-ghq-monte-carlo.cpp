@@ -104,7 +104,7 @@ context("Gauss-Hermite quadrature agrees with direct Monte Carlo") {
     quadLik::expected_survival_term<false> const integrand(eta, weights, design);
     quadLik::gaussian::rescale_problem const problem(covariance, integrand);
     quadLik::simple_mem_stack<double> mem;
-    quadLik::gaussian::adaptive_problem const adaptive(problem, mem);
+    quadLik::gaussian::adaptive_model const adaptive(problem, mem);
     check_expectation(problem, reference, mem);
     check_expectation(adaptive, reference, mem);
 
@@ -133,7 +133,7 @@ context("Gauss-Hermite quadrature agrees with direct Monte Carlo") {
     quadLik::mixed_mult_logit_term<false> const integrand(eta, categories);
     quadLik::gaussian::rescale_problem const problem(covariance, integrand);
     quadLik::simple_mem_stack<double> mem;
-    quadLik::gaussian::adaptive_problem const adaptive(problem, mem);
+    quadLik::gaussian::adaptive_model const adaptive(problem, mem);
     check_expectation(problem, reference, mem);
     check_expectation(adaptive, reference, mem);
   }
@@ -239,8 +239,8 @@ context("Contributions to a Gaussian integral") {
     } model;
     simple_mem_stack<double> mem;
     arma::mat const S(1, 1, arma::fill::value(3.));
-    gaussian::rescale_problem scaled(S, model);
-    gaussian::adaptive_problem adapted(scaled, mem);
+    gaussian::rescale_problem scaled(S, std::cref(model));
+    gaussian::adaptive_model adapted(std::move(scaled), mem);
     auto check = [&](auto const &rule) {
       auto const expected = integrate(rule, adapted, mem);
       size_t const n = n_points(rule, model.n_vars());
@@ -563,7 +563,7 @@ context("Nested Genz-Keister quadrature") {
                                     arma::vec{-0.2, 0.1},
                                     arma::mat{{0.4, -0.12}, {-0.3, 0.2}});
     mixed_mult_logit_term<> logit(eta, categories);
-    integrands::likelihood_product combined({&logit, &weibull});
+    integrands::likelihood_product combined(logit, weibull);
     auto const cluster = [](double u, double v) {
       double const q = std::pow(0.8 / std::exp(-0.2 + 0.4*u - 0.3*v), 1.2);
       double const censored = std::pow(1.1 / std::exp(0.1 - 0.12*u + 0.2*v), 1.2);
@@ -576,8 +576,10 @@ context("Nested Genz-Keister quadrature") {
       return p * p0 * p2;
     });
     simple_mem_stack<double> mem;
-    gaussian::rescale_problem joint(covariance, combined), marginal(covariance, weibull);
-    gaussian::adaptive_problem adapted_joint(joint, mem), adapted_marginal(marginal, mem);
+    gaussian::rescale_problem joint(covariance, combined);
+    gaussian::rescale_problem marginal(covariance, weibull);
+    gaussian::adaptive_model adapted_joint(joint, mem);
+    gaussian::adaptive_model adapted_marginal(marginal, mem);
     check_expectation(joint, reference, mem);
     check_expectation(adapted_joint, reference, mem);
     auto const density = normal_expectation(cluster);
@@ -595,7 +597,7 @@ context("Nested Genz-Keister quadrature") {
                                     arma::mat{{0.4, -0.12}, {-0.3, 0.2}});
     mixed_mult_logit_term<true> logit(eta, categories);
     expected_survival_term<true> survival(offset, weights, design);
-    integrands::likelihood_product combined({&logit, &weibull});
+    integrands::likelihood_product combined(logit, weibull);
     integrand const *terms[] = {&weibull, &logit, &survival, &combined};
     simple_mem_stack<double> mem;
     hermite_rule ref(36), coarse(32);
@@ -622,8 +624,8 @@ context("Nested Genz-Keister quadrature") {
       return out;
     };
     for(auto term : terms) {
-      gaussian::rescale_problem model(covariance, *term, likelihood_outputs::value_gradient);
-      gaussian::adaptive_problem adapted(model, mem);
+      gaussian::rescale_problem model(covariance, std::cref(*term), likelihood_outputs::value_gradient);
+      gaussian::adaptive_model adapted(std::cref(model), mem);
       auto const target = integrate(ref.data(), adapted, mem);
       auto const check = integrate(coarse.data(), adapted, mem);
       for(auto problem : {static_cast<integrand const *>(&model),

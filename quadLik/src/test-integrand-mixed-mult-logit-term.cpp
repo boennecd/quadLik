@@ -87,7 +87,7 @@ context("mixed_mult_logit_term works as expected") {
     {
       mixed_mult_logit_term<false> mult_term(eta, which_cat);
       gaussian::rescale_problem prob_resclaed(Sigma, mult_term);
-      gaussian::adaptive_problem prob(prob_resclaed, mem);
+      gaussian::adaptive_model prob(prob_resclaed, mem);
 
       auto res = integrate(dat, prob, mem);
       expect_true(res.size() == 1);
@@ -96,7 +96,7 @@ context("mixed_mult_logit_term works as expected") {
 
     mixed_mult_logit_term<true> mult_term(eta, which_cat);
     gaussian::rescale_problem prob(Sigma, mult_term, quadLik::likelihood_outputs::value_gradient);
-    gaussian::adaptive_problem prob_adap(prob, mem);
+    gaussian::adaptive_model prob_adap(prob, mem);
 
     auto res = integrate(dat, prob_adap, mem);
 

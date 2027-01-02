@@ -78,7 +78,8 @@ double mixed_weibull_example(
     std::string method = "hermite") {
   if(!Rf_isNumeric(event) && TYPEOF(event) != LGLSXP)
     Rcpp::stop("Supply numeric or logical event indicators");
-  quadLik::mixed_weibull_term<> term(time, Rcpp::as<arma::vec>(event), shape, eta, Z);
+  auto const indicators = Rcpp::as<arma::vec>(event);
+  quadLik::mixed_weibull_term<> term(time, std::cref(indicators), shape, eta, std::cref(Z));
   return integrate_cluster(term, order, use_armadillo, method)[0];
 }
 
@@ -91,7 +92,8 @@ Rcpp::List mixed_weibull_example_grad(
     std::string method = "hermite") {
   if(!Rf_isNumeric(event) && TYPEOF(event) != LGLSXP)
     Rcpp::stop("Supply numeric or logical event indicators");
-  quadLik::mixed_weibull_term<true> term(time, Rcpp::as<arma::vec>(event), shape, eta, Z);
+  auto const indicators = Rcpp::as<arma::vec>(event);
+  quadLik::mixed_weibull_term<true> term(time, std::cref(indicators), shape, eta, std::cref(Z));
   auto const result = integrate_cluster(term, order, use_armadillo, method);
   auto const shape_index = eta.n_elem + 1;
   return Rcpp::List::create(

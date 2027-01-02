@@ -23,10 +23,12 @@ int main() {
   using namespace quadLik;
   simple_mem_stack<double> mem;
   // The integrated product is exp((a+b)^2*S/2) for variance S.
-  exponential_factor first(.25), second(.5);
   constexpr auto layout = likelihood_outputs::value_gradient_hessian;
-  integrands::likelihood_product product({&first, &second}, layout);
-  gaussian::rescale_problem joint(arma::eye<arma::mat>(1,1), product, layout);
+  auto make_joint = [] {
+    auto product = integrands::likelihood_product(layout, exponential_factor(.25), exponential_factor(.5));
+    return gaussian::rescale_problem(arma::eye<arma::mat>(1,1), std::move(product), layout);
+  };
+  auto joint = make_joint();
   auto const actual = log_likelihood(gaussian::hermite{16}, joint, mem, 3);
   std::vector<double> const expected{0.28125, .75, .75, .28125,
                                     1, 1, .75, 1, 1, .75, .75, .75, 0};
@@ -45,9 +47,9 @@ int main() {
   arma::mat const Z{{0.25, -0.125}, {-0.15, 0.075}};
   arma::mat const covariance{{1., 0.}, {0., 1.}};
   mixed_weibull_term<true> term(arma::vec{0.8, 1.1}, arma::vec{0, 1}, 1.2,
-                            arma::vec{-0.2, 0.1}, Z);
-  gaussian::rescale_problem model(covariance, term);
-  gaussian::adaptive_problem adaptive(model, mem);
+                            arma::vec{-0.2, 0.1}, std::cref(Z));
+  gaussian::rescale_problem model(covariance, std::move(term));
+  gaussian::adaptive_model adaptive(std::cref(model), mem);
   auto const grid = gaussian::make_genz_keister_grid(2, 16);
   // Keep the transformed coordinates and the contribution to the likelihood.
   auto check_points = [&](auto const &rule) {

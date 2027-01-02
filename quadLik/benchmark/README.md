@@ -94,3 +94,44 @@ The driver alternates the order of the executables in 30 pairs.
 It compares all 111 outputs and reports median microseconds per call
 and quartiles of the paired time ratio. A ratio below one means the
 log implementation was faster.
+
+## Measure construction and reuse of a product
+
+On Linux with GCC and GNU ld, set `PSQN_INCLUDE` to the psqn headers.
+Use the same settings for BLAS and the compiler in both builds.
+Run from the package directory.
+
+```sh
+export OPENBLAS_NUM_THREADS=1 OMP_DYNAMIC=false
+flags="-std=c++17 -O3 -Wall -pedantic -fopenmp -fno-elide-constructors"
+libs="-Wl,--wrap=_Znwm,--wrap=posix_memalign -larmadillo -lblas"
+g++ $flags -Iinst/include -I"$PSQN_INCLUDE" benchmark/bench-ownership.cpp $libs -o owning
+./owning > owning.txt
+```
+
+For the pointer implementation, set `BASE_INCLUDE` to `quadLik/inst/include`
+from commit `1da9b96`. Use the same benchmark source.
+
+```sh
+g++ $flags -DQUADLIK_BASELINE -I"$BASE_INCLUDE" -I"$PSQN_INCLUDE" \
+  benchmark/bench-ownership.cpp $libs -o baseline
+./baseline > baseline.txt
+diff <(grep '^ ' baseline.txt) <(grep '^ ' owning.txt)
+```
+
+Each worker uses its own workspace and output buffer. The program measures
+product construction, construction with Gaussian transformations and
+integration with a prepared model. The runtime-sized products use a vector of
+values or a vector of unique pointers. The survival cases copy or borrow
+32 offsets, 32 weights and a 32-by-2 design matrix. Both cases move the
+term into the same covariance transformation. Each worker warms
+the workspace before timing. The table shows elapsed nanoseconds per
+iteration and allocation counts and bytes per call on the first worker.
+The linker counts calls from the executable to scalar `operator new` and
+`posix_memalign`. It cannot count allocations within shared libraries.
+The hexadecimal rows contain all 31 outputs from order-11 fixed and adaptive
+GHQ. Compare them separately from the timings.
+
+The candidate also moves a five-dimensional model that contains all
+three built-in terms. The program stops if the move allocates storage
+through either of the two functions.

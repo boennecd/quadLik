@@ -20,13 +20,14 @@ Rcpp::List time_integrate(int d, bool sparse, bool adapt) {
     design(1,i) = -.3 / (i+1);
   }
   arma::vec const eta{-.5, .2}, weights{.4, .7};
-  expected_survival_term<true> const conditional(eta, weights, design);
-  gaussian::rescale_problem const model(S, conditional);
+  expected_survival_term<true> const conditional(
+    std::cref(eta), std::cref(weights), std::cref(design));
+  gaussian::rescale_problem const model(S, std::cref(conditional));
   auto time_rule = [&](auto const &rule) {
     std::vector<double> out(model.n_out());
     auto run = [&] {
       if(adapt) {
-        gaussian::adaptive_problem adapted(model, mem);
+        gaussian::adaptive_model adapted(std::cref(model), mem);
         integrate(out.data(), rule, adapted, mem);
       } else
         integrate(out.data(), rule, model, mem);

@@ -10,7 +10,13 @@ compile <- function(path) {
                                   "-fvisibility=hidden", flags))
   # Separate files keep both shared libraries loaded for paired measurements.
   src <- tempfile(fileext = ".cpp")
-  file.copy(from = "benchmark/bench-integrate.cpp", to = src)
+  code <- readLines(con = "benchmark/bench-integrate.cpp")
+  # Use the adaptive wrapper declared by the headers under test.
+  transform <- readLines(con = file.path(include, "quadLik/gaussian/transform.h"))
+  if (!any(grepl(pattern = "adaptive_model", x = transform, fixed = TRUE)))
+    code <- sub(pattern = "gaussian::adaptive_model", replacement = "gaussian::adaptive_problem",
+                x = code, fixed = TRUE)
+  writeLines(text = code, con = src)
   env <- new.env()
   Rcpp::sourceCpp(file = src, env = env)
   env$time_integrate

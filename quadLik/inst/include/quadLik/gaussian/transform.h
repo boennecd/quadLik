@@ -4,10 +4,45 @@
 
 #include "../quadrature.h"
 #include <armadillo>
+#include <type_traits>
 #include "../detail/blas.h"
 #include <psqn-bfgs.h>
 
 namespace quadLik::gaussian {
+
+/// The mode search borrows the model and workspace for its duration.
+class mode_problem final : public PSQN::problem {
+  integrand const &problem;
+  simple_mem_stack<double> &mem;
+  PSQN::psqn_uint const v_n_vars = problem.n_vars();
+
+public:
+  // Require an lvalue before converting a holder to its integrand reference.
+  template<class T, std::enable_if_t<std::is_lvalue_reference_v<T>, int> = 0>
+  mode_problem(T &&value, simple_mem_stack<double> &mem):
+    problem(likelihood_detail::as_integrand(value)), mem(mem) {}
+
+  template<class T>
+  mode_problem(std::reference_wrapper<T> value, simple_mem_stack<double> &mem):
+    mode_problem(value.get(), mem) {}
+
+  PSQN::psqn_uint size() const { return v_n_vars; }
+  double func(double const *val);
+
+  double grad(double const * __restrict__ val,
+              double       * __restrict__ gr);
+  void hess(double const *val, double *out);
+};
+
+/// Settings for the BFGS mode search in adaptive_model and adaptive_transform.
+/// Set only the fields you need before constructing the model.
+struct adaptive_options {
+  double rel_eps = 1e-6;           ///< Relative tolerance for the objective.
+  PSQN::psqn_uint max_it = 1000;  ///< Maximum number of iterations.
+  double c1 = 1e-4;                ///< Wolfe sufficient decrease threshold.
+  double c2 = .9;                  ///< Wolfe curvature threshold.
+  double gr_tol = -1;              ///< Gradient norm tolerance. Negative disables the check.
+};
 
 enum class adaptation_status { success, optimizer_failure, invalid_curvature };
 
@@ -29,8 +64,7 @@ public:
   /// Fit with BFGS. On failure, use the identity and report the reason.
   adaptive_transform(
     integrand const &problem, simple_mem_stack<double> &mem,
-    double rel_eps = 1e-6, PSQN::psqn_uint max_it = 1000L,
-    double c1 = .0001, double c2 = .9, double gr_tol = -1);
+    adaptive_options const &options = {});
 
   /// Copy a finite mode and lower triangular factor with positive diagonal.
   /// Invalid inputs throw std::invalid_argument. This path does not fit a mode.
@@ -51,14 +85,16 @@ public:
 };
 
 /**
- * Borrow the integrand and own the transform. For ordinary batches, multiply
- * every output by the Jacobian and normal density ratio. For log batches,
- * add the log correction only to the log likelihood. The quadrature rule
- * scales the result and combines it with the score and log Hessian.
+ * Own the Gaussian transform and the model. Pass std::cref(model) to borrow
+ * the model explicitly. For ordinary batches, multiply every output by the
+ * Jacobian and normal density ratio. For log batches, add the log correction
+ * only to the log likelihood. The rule scales the outputs together.
  */
-class adaptive_problem final : public integrand {
-  integrand const &problem;
-  size_t const v_n_out{problem.n_out()};
+template<class Model>
+class adaptive_model final : public integrand {
+  std::decay_t<Model> model;
+  integrand const &problem() const { return likelihood_detail::as_integrand(model); }
+  size_t const v_n_out{problem().n_out()};
   adaptive_transform mapping;
 
   template<bool Save>
@@ -66,30 +102,13 @@ class adaptive_problem final : public integrand {
                  double *, size_t) const;
 
 public:
-  /// class used to find the mode
-  class mode_problem final : public PSQN::problem {
-    integrand const &problem;
-    simple_mem_stack<double> &mem;
-    PSQN::psqn_uint const v_n_vars = problem.n_vars();
+  template<class T>
+  adaptive_model(T &&problem, simple_mem_stack<double> &mem,
+                 adaptive_options const &options = {});
 
-  public:
-    mode_problem(integrand const &problem, simple_mem_stack<double> &mem);
-
-    PSQN::psqn_uint size() const { return v_n_vars; }
-    double func(double const *val);
-
-    double grad(double const * __restrict__ val,
-                double       * __restrict__ gr);
-    void hess(double const *val, double *out);
-  };
-
-  adaptive_problem
-    (integrand const &problem, simple_mem_stack<double> &mem,
-     double const rel_eps = 1e-6, PSQN::psqn_uint const max_it = 1000L,
-     double const c1 = .0001, double const c2 = .9, double const gr_tol = -1);
-
-  /// Reuse a transform with any output count and the same input dimension.
-  adaptive_problem(integrand const &problem, adaptive_transform const &transform);
+  /// Copy a transform without refitting. Only the input dimension must match.
+  template<class T>
+  adaptive_model(T &&problem, adaptive_transform const &transform);
 
   adaptive_transform const &transform() const { return mapping; }
   size_t n_vars() const override { return mapping.n_vars(); }
@@ -114,6 +133,13 @@ public:
   void post_process(double *res, simple_mem_stack<double> &mem) const override;
 };
 
+template<class Model>
+adaptive_model(Model, simple_mem_stack<double> &, adaptive_options const & = {})
+  -> adaptive_model<Model>;
+
+template<class Model>
+adaptive_model(Model, adaptive_transform const &) -> adaptive_model<Model>;
+
 /**
  * Evaluate a conditional model under N(0, Sigma). The two-argument
  * constructor forwards all outputs and post-processing of the inner model.
@@ -125,13 +151,16 @@ public:
  * integrate() calls post_process() to convert them to covariance derivatives.
  * The Hessian and fixed-reference paths compute all derivatives at each node.
  *
- * The inner model is borrowed. For derivative checks only, keep reference
+ * Gaussian wrappers copy lvalues and move rvalues. Pass std::cref(model)
+ * to borrow a live model explicitly. For derivative checks only, keep reference
  * fixed while varying Sigma so that the random effects at each node stay
  * fixed. The Gaussian density ratio corrects for the change in covariance.
  */
+template<class Model>
 class rescale_problem final : public integrand {
-  arma::mat const Sigma_chol;
-  integrand const &inner_problem;
+  std::decay_t<Model> model;
+  integrand const &inner_problem() const { return likelihood_detail::as_integrand(model); }
+  arma::mat Sigma_chol;
   size_t width, p = 0, d = 0;
   bool second = false;
   arma::mat precision, score_map, correction;
@@ -149,12 +178,13 @@ class rescale_problem final : public integrand {
                  double *, size_t) const;
 
 public:
-  rescale_problem(arma::mat const &Sigma, integrand const &inner);
-  rescale_problem(arma::mat const &Sigma, integrand const &inner, likelihood_outputs layout);
-  rescale_problem(arma::mat const &Sigma, integrand const &inner, likelihood_outputs layout,
+  template<class T>
+  rescale_problem(arma::mat const &Sigma, T &&inner);
+  template<class T>
+  rescale_problem(arma::mat const &Sigma, T &&inner, likelihood_outputs layout);
+  template<class T>
+  rescale_problem(arma::mat const &Sigma, T &&inner, likelihood_outputs layout,
                   arma::mat const &reference);
-  template<class... Args>
-  rescale_problem(arma::mat const &, integrand const &&, Args&&...) = delete;
 
   size_t n_vars() const override { return Sigma_chol.n_cols; }
   size_t n_out() const override { return width; }
@@ -184,6 +214,9 @@ public:
     double const *, double *, simple_mem_stack<double> &) const override;
   void post_process(double *, simple_mem_stack<double> &) const override;
 };
+
+template<class Model, class... Options>
+rescale_problem(arma::mat const &, Model, Options...) -> rescale_problem<Model>;
 
 } // namespace quadLik::gaussian
 
