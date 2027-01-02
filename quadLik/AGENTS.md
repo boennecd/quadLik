@@ -119,6 +119,10 @@ description.
   the developer tests.
 - Use short examples to explain general principles. Put complete
   worked examples in the vignette.
+- When implementing a likelihood, check which row sums can be prepared
+  before mode finding and quadrature. Follow “Aggregate repeated terms
+  before visiting the nodes” in `inst/AGENTS.md`. Compare with the direct
+  row calculation, including derivatives and the cost of setup.
 - Refer to installed files when useful. Do not assume access to the
   source repository.
 - Keep package development instructions and the acceptance criteria
@@ -144,7 +148,7 @@ covariance transformations, derivative checks or the vignette.
    instructions and the scripts in `tools/`.
 2. Start a new subagent with cleared context (`fork_turns="none"` in Codex).
    Use an empty working directory outside the checkout. Pass **only** the
-   question below, with the installed package path and Rscript path substituted.
+   question below, with the package, Rscript and working paths substituted.
    Do not send the guide, hints, this checklist, earlier code or test results.
 3. Review the returned code. Use the interface below to run the independent
    checks in the agent's directory. Keep its solution and your adapter
@@ -160,14 +164,17 @@ covariance transformations, derivative checks or the vignette.
 > Given u, observations are independent. Each observation is positive with
 > probability sigmoid(x1' beta + z1' u) and zero otherwise. Positive values
 > are exponential with rate exp(x2' beta + z2' u).
+> My large clusters have many repeated z1 and z2 rows. The x rows can
+> differ even when the z rows match. I need fast repeated evaluations.
 >
 > Use the installed quadLik package at PACKAGE_PATH (Rscript is RSCRIPT_PATH).
+> Work in WORK_PATH.
 
 ### Developer checks
 
 Do not give the agent the interface or the tests. After it finishes, adapt
 its function names, data layout and parameter order as needed. Do not supply
-missing derivatives or dimension reductions.
+missing derivatives, dimension reductions or aggregation.
 
 In the solution directory, provide `model.R` with `fit_terms(clusters, beta, Sigma)`.
 Each cluster has `y`, `X1`, `X2`, `Z1` and `Z2` with one row per observation.
@@ -175,6 +182,11 @@ Return a list with scalar `logLik`, vector `gradient` and matrix `hessian`.
 Use beta followed by `Sigma[lower.tri(x = Sigma, diag = TRUE)]` in column order.
 
 Run `Rscript /path/to/checkout/quadLik/tools/check-agent.R` with the same library.
+In a local copy, add two calls to `check_case()` inside `check_agent()`.
+Use one cluster with a zero and three positive outcomes. Give the
+positive rows z2 loadings A, B, A with A and B distinct. Repeat a z1
+row too. Vary x1 and x2 within the repeated rows. Use beta in the first
+call and -beta in the second to check that the summaries are current.
 
 ### Acceptance criteria
 
@@ -186,6 +198,13 @@ Run `Rscript /path/to/checkout/quadLik/tools/check-agent.R` with the same librar
 - Verify that the solution uses `quadLik::log_likelihood()` or
   `quadLik::add_log_likelihood()` on raw integrals. Check that the agent
   transforms each contribution once and sums in common parameter coordinates.
+- Inspect the rate terms for positive observations sharing z2. For each
+  group, expect a count, a sum of `x2' beta` and a sum of
+  `y * exp(x2' beta)`, or equivalent summaries. Check that the code
+  prepares these and their derivatives outside the node and mode loops
+  and refreshes them when beta changes. Distinct logit predictors must
+  remain distinct even if z1 is the same. Time a large repeated cluster
+  including setup. Numerical agreement alone cannot verify reuse.
 - Inspect the executed branches. This model has at most `2 m` predictor rows,
   or m plus the number of positive outcomes if unused rows are omitted.
   For fewer rows than random effects and full row rank, expect integration

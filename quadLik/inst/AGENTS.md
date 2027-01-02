@@ -192,6 +192,37 @@ cached grid handle.
    to `eta = X beta` with identity fixed design. Otherwise use beta directly.
    Make both decisions per cluster. Save the linear maps for the derivatives.
 
+## Aggregate repeated terms before visiting the nodes
+
+Look for sums you can compute once per cluster. If several rows contribute
+`a_i * h(u)` to the conditional log likelihood, compute `sum(a_i)` once
+and multiply it by `h(u)` at each node. Apply this to each part of the
+likelihood separately. The model code knows which rows share a function
+of the random effects.
+
+For example, consider Poisson counts with log means `eta_i + z' u`.
+Within a group with the same loading z, put `t = z' u`. The group's
+conditional log likelihood is
+
+```text
+C + D * t - H * exp(t)
+C = sum(y_i * eta_i - log(y_i!))
+D = sum(y_i)
+H = sum(exp(eta_i))
+```
+
+If z is fixed, form the groups and compute D once when preparing the data.
+If `eta_i = x_i' beta`, recompute C and H once per group for each trial
+beta. Keep C even though it is constant in u. For the gradient
+and Hessian of H, sum `exp(eta_i) * x_i` and `exp(eta_i) * x_i * x_i'`
+in the same pass. Reuse the summaries in `eval()` and in mode finding.
+
+Check the algebra before grouping. For a logit term
+`log(1 + exp(eta_i + t))`, sharing z alone is insufficient. Combine
+identical predictor patterns, or keep those terms separate. Check the
+value and derivatives against a direct row loop at several parameter
+vectors. Include setup time when comparing implementations.
+
 ## Return likelihood derivatives at each node
 
 Derive from `quadLik::arma_integrand` or `quadLik::integrand`.
