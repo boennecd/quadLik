@@ -888,86 +888,67 @@ the mode.
 
 ## Reuse a Gaussian transform
 
-For a likelihood and its score at the same parameters, fit the mode
-once. Keep a separate transform for each cluster and each delayed-entry
-contribution. The two integrands must use the same coordinates. They can
-return different numbers of outputs. Here `value` supplies the log
-likelihood alone and `score` also supplies its gradient with respect to
-the `p` parameters.
+An optimizer may request the likelihood and then the score at the same
+parameters. Fit the mode once for each cluster and reuse the transform
+for the second call. Fit again when the parameters change. If a cluster
+has a separate contribution for delayed entry, give it its own
+transform.
+
+Here `value` supplies the conditional log likelihood. The `score` model
+also supplies its gradient with respect to the `p` parameters. Both
+models use the same random effects in the same coordinates.
 
 ``` cpp
 using namespace quadLik::gaussian;
-adaptive_transform fitted(value, workspace);
-if (fitted.status() != adaptation_status::success)
-  throw std::runtime_error("Gaussian adaptation failed");
-
-adaptive_model objective(std::cref(value), fitted);
-adaptive_model derivatives(std::cref(score), fitted);
+adaptive_model objective(std::cref(value), workspace);
 auto log_value = quadLik::log_likelihood(rule, objective, workspace, p);
+
+adaptive_model derivatives(std::cref(score), std::cref(objective.transform()));
 auto with_score = quadLik::log_likelihood(rule, derivatives, workspace, p);
 ```
 
-Each adapter uses its integrand’s layout. In `eval_log()`, supply only
-the conditional log likelihood and the requested parameter derivatives.
-The adapter adds the correction to the log likelihood. The rule then
-scales all the outputs together. With an ordinary `eval()` integrand,
-the adapter multiplies every column by the correction factor.
+In `eval_log()`, return the conditional log likelihood and any requested
+parameter derivatives. quadLik transforms the nodes, adjusts the weights
+and scales the outputs together. The second model needs no point
+derivatives.
 
-The transform owns the mode and factor. Each wrapper copies the
-transform. Here `std::cref` borrows the two integrands, so keep them
-alive at stable addresses through integration. To let a wrapper own its
-model, pass the model directly to copy it or use `std::move` to transfer
-it.
+The example borrows both models and the fitted transform. Keep the
+models and `objective` alive at stable addresses until both calls
+finish. Pass `objective.transform()` without `std::cref` to give the
+second wrapper its own copy. To store a fit separately, use
+`adaptive_transform fitted(value, workspace)`. Both fitting constructors
+accept `adaptive_options` as a third argument for the BFGS settings.
 
-To fit and wrap the model in one step, use
-`adaptive_model(value, workspace)`. Call `transform()` on the wrapper to
-reuse the fit. Both this constructor and
-`adaptive_transform(value, workspace)` accept an optional third argument
-of type `adaptive_options` for the BFGS settings.
+### When adaptation fails
 
-Both constructors that fit the mode use the identity transform on
-failure. Check `status()` to distinguish `optimizer_failure` from
-`invalid_curvature`. A successful fit can also give the identity. To
-accept the fallback, omit the status check above.
+If the optimizer fails or the curvature at the mode is invalid, quadLik
+uses the original fixed nodes. You can accept this fallback without
+checking the status. Fixed nodes may need a higher order for the same
+accuracy. If that matters for your model, inspect
+`objective.transform().status()` and repeat the calculation at a higher
+order when the status differs from `adaptation_status::success`. The
+other two values, `optimizer_failure` and `invalid_curvature`, tell you
+which step failed.
 
-For a column vector $x$, the transformed node is $u = \mu + Lx$. If $H$
-is the negative Hessian of the log posterior at the mode,
-$LL^\mathsf{T} = H^{-1}$. Use `mode()`, `lower_factor()` and `log_det()`
-to read $\mu$, $L$ and $\log|\det L|$. References to the mode and factor
-remain valid for the lifetime of the unchanged transform.
+### Supply a mode and factor
 
-To use your own solver, `mode_problem` gives the negative log posterior
-and its derivatives, including the standard normal prior. If you already
-have the mode and lower triangular factor, supply them to skip BFGS. In
-this case, the model needs no point derivatives.
+If you use your own optimizer, `mode_problem` gives the negative log
+posterior and its derivatives, including the standard normal prior.
+Given a mode $\mu$ and the negative Hessian $H$ of the log posterior at
+the mode, supply the lower triangular factor $L$ such that
+$LL^\mathsf{T} = H^{-1}$. quadLik uses $u = \mu + Lx$ for a standard
+normal node $x$ and skips the mode search.
 
 ``` cpp
 adaptive_transform supplied(mu, L);
-adaptive_model adapted(score, supplied);
+adaptive_model adapted(std::cref(score), std::cref(supplied));
 auto result = quadLik::log_likelihood(rule, adapted, workspace, p);
 ```
 
-The constructor copies a nonempty `arma::vec` and a matching square
+The transform copies a nonempty `arma::vec` and a matching square
 `arma::mat`. Both must be finite. The diagonal must be positive and the
 entries above it must be zero. Invalid inputs throw
 `std::invalid_argument`.
-
-For a custom node loop, call `supplied.apply(x, n, u, log_weights)`
-directly. Supply three disjoint buffers. Store `x` and `u` as
-column-major matrices with `n` rows and `supplied.n_vars()` columns. For
-each row, `apply()` writes the transformed node and one log correction
-$\log|\det L| + (x^\mathsf{T}x - u^\mathsf{T}u)/2$.
-
-Add this correction once to the log likelihood at `u` before scaling.
-The correction excludes the quadrature weight. If your model does this
-in `eval_log()`, integrate it directly. Wrapping it in `adaptive_model`
-would apply the correction twice. To save `u` instead of the incoming
-points `x`, override `eval_with_points()` and use the supplied stride.
-
-For a scalar density-score Hessian with fixed physical nodes, save
-$s\mu$ and $sL$ at the anchor standard deviation $s$. At a trial
-standard deviation $s_2$, divide both saved quantities by $s_2$ before
-you construct the supplied transform.
 
 ## Use the C++ headers in an R package
 

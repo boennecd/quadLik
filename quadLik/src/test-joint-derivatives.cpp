@@ -110,6 +110,33 @@ context("Joint likelihood derivatives") {
     expect_true(std::abs(value(borrowed) - std::exp(.045)) < 1e-13);
   }
 
+  test_that("models can borrow a complete transform independently of the integrand") {
+    simple_mem_stack<double> mem;
+    exponential value({.5}, false), second({.5});
+    adaptive_model objective(std::cref(value), mem);
+    auto const &map = objective.transform();
+    adaptive_model owned(second, map);
+    adaptive_model reused(std::cref(second), std::cref(map));
+    adaptive_model moved(move_only({.5}, true), std::cref(map));
+    expect_true(&owned.transform() != &map);
+    expect_true(&reused.transform() == &map);
+    expect_true(&moved.transform() == &map);
+    auto const expected = log_likelihood(hermite{7}, owned, mem, 1);
+    expect_true(log_likelihood(hermite{7}, reused, mem, 1) == expected);
+    expect_true(log_likelihood(hermite{7}, moved, mem, 1) == expected);
+    std::vector<double> out(reused.n_out());
+    log_likelihood(out.data(), hermite{7}, reused, mem, 1, 3);
+    auto const split = log_likelihood(hermite{7}, owned, mem, 1, 3);
+    expect_true(out == split);
+    log_likelihood(out.data(), genz_keister_cached{5}, reused, mem, 1);
+    auto const sparse = log_likelihood(genz_keister_cached{5}, owned, mem, 1);
+    expect_true(out == sparse);
+    CATCH_REQUIRE_THROWS_AS(log_likelihood(nullptr, hermite{7}, reused, mem, 1),
+                            std::invalid_argument);
+    exponential other({.1, .2});
+    CATCH_REQUIRE_THROWS_AS(adaptive_model(other, std::cref(map)), std::invalid_argument);
+  }
+
   test_that("the constructor selects the callback independently of the result scale") {
     struct both final : integrand {
       mutable bool raw_called = false, log_called = false;

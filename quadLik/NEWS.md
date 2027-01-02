@@ -34,6 +34,9 @@ This is the first release of quadLik.
   the sums, points and masses as Armadillo objects.
 * Use `quadLik::gaussian::adaptive_transform` to fit a Gaussian transform
   once or supply a mode and lower triangular factor. Reuse it across
-  integrands and check for fallback to fixed nodes. For a log layout,
-  `adaptive_model` adds the correction to the log likelihood before
-  the rule scales the batch.
+  integrands. Pass `std::cref(transform)` to borrow it instead of copying it.
+  If adaptation fails, quadrature falls back to fixed nodes as before.
+  The new `status()` member reports whether adaptation succeeded and,
+  if it failed, why.
+* Pass an output buffer as the first argument of `log_likelihood()` to
+  reuse storage across clusters. Supply space for `model.n_out()` doubles.

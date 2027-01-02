@@ -148,32 +148,32 @@ inline void adaptive_transform::apply(double const *x, size_t n, double *u,
     }
 }
 
-template<class Model>
+template<class Model, class Transform>
 template<class T>
-inline adaptive_model<Model>::adaptive_model(
+inline adaptive_model<Model, Transform>::adaptive_model(
     T &&inner, simple_mem_stack<double> &mem, adaptive_options const &options):
   model(std::forward<T>(inner)), mapping(problem(), mem, options) {
   log_outputs = problem().log_layout();
 }
 
-template<class Model>
+template<class Model, class Transform>
 template<class T>
-inline adaptive_model<Model>::adaptive_model(T &&inner, adaptive_transform const &transform):
-  model(std::forward<T>(inner)), mapping(transform) {
-  if(problem().n_vars() != mapping.n_vars())
+inline adaptive_model<Model, Transform>::adaptive_model(T &&inner, Transform const &map):
+  model(std::forward<T>(inner)), mapping(map) {
+  if(problem().n_vars() != transform().n_vars())
     throw std::invalid_argument("Gaussian transform dimension differs from the problem");
   log_outputs = problem().log_layout();
 }
 
-template<class Model>
+template<class Model, class Transform>
 template<bool Save>
-inline void adaptive_model<Model>::eval_impl(
+inline void adaptive_model<Model, Transform>::eval_impl(
     double const *points, size_t n, double * __restrict__ outs,
     simple_mem_stack<double> &mem, double *saved, size_t stride) const {
   simple_mem_stack<double>::scope scratch(mem);
   double * const __restrict__ u = mem.get(n*(n_vars()+1));
   double * const __restrict__ weights = u + n*n_vars();
-  mapping.apply(points, n, u, weights);
+  transform().apply(points, n, u, weights);
   {
     simple_mem_stack<double>::scope callback_memory(mem);
     if constexpr(Save)
@@ -194,8 +194,8 @@ inline void adaptive_model<Model>::eval_impl(
       outs[i+j*n] *= weights[i];
 }
 
-template<class Model>
-inline void adaptive_model<Model>::post_process
+template<class Model, class Transform>
+inline void adaptive_model<Model, Transform>::post_process
   (double *res, simple_mem_stack<double> &mem) const {
   simple_mem_stack<double>::scope callback_memory(mem);
   problem().post_process(res, mem);

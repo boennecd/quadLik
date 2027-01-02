@@ -232,19 +232,21 @@ The derivatives in `eval_log()` are with respect to the model parameters.
 
 For repeated calls at the same parameters, fit one
 `quadLik::gaussian::adaptive_transform map(model, workspace)` per contribution.
-Check `map.status()` to detect a fallback to fixed nodes. If you already
+If `map.status()` differs from `adaptation_status::success`, the rule uses
+fixed nodes. Check accuracy at a higher order in that case. If you already
 have the mode and lower triangular factor, use `adaptive_transform map(mu, L)`.
 This constructor skips the mode search and needs no point derivatives.
 
 Use `adaptive_model(other_model, map)` for a different output count in
 the same coordinates. The wrapper copies the transform and uses the
-layout of `other_model`. You can also reuse the transform returned by
+layout of `other_model`. To borrow the transform, pass `std::cref(map)`
+and keep it alive and unchanged at a stable address through integration.
+You can also reuse the transform returned by
 `adapted.transform()` after fitting `adaptive_model adapted(model, workspace)`.
 Both fitting constructors accept `adaptive_options` as a third argument.
-For a log layout, return the conditional outputs in `eval_log()` and let
-the adapter add the correction to the first column. Use `log_likelihood()`
-with the rule to keep the result on the log scale. Do not also call
-`map.apply()` in the model.
+Return the conditional outputs in `eval_log()`. Use `log_likelihood()` with
+the rule and wrapper to keep the result on the log scale. quadLik handles
+the node transformation and weights.
 
 ## Keep the model and workspace valid
 

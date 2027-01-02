@@ -1129,80 +1129,63 @@ point to fit the mode.</p>
 </div>
 <div id="reuse-a-gaussian-transform" class="section level2">
 <h2>Reuse a Gaussian transform</h2>
-<p>For a likelihood and its score at the same parameters, fit the mode
-once. Keep a separate transform for each cluster and each delayed-entry
-contribution. The two integrands must use the same coordinates. They can
-return different numbers of outputs. Here <code>value</code> supplies
-the log likelihood alone and <code>score</code> also supplies its
-gradient with respect to the <code>p</code> parameters.</p>
+<p>An optimizer may request the likelihood and then the score at the
+same parameters. Fit the mode once for each cluster and reuse the
+transform for the second call. Fit again when the parameters change. If
+a cluster has a separate contribution for delayed entry, give it its own
+transform.</p>
+<p>Here <code>value</code> supplies the conditional log likelihood. The
+<code>score</code> model also supplies its gradient with respect to the
+<code>p</code> parameters. Both models use the same random effects in
+the same coordinates.</p>
 <div class="sourceCode" id="cb35"><pre class="sourceCode cpp"><code class="sourceCode cpp"><span id="cb35-1"><a href="#cb35-1" tabindex="-1"></a><span class="kw">using</span> <span class="kw">namespace</span> quadLik<span class="op">::</span>gaussian<span class="op">;</span></span>
-<span id="cb35-2"><a href="#cb35-2" tabindex="-1"></a>adaptive_transform fitted<span class="op">(</span>value<span class="op">,</span> workspace<span class="op">);</span></span>
-<span id="cb35-3"><a href="#cb35-3" tabindex="-1"></a><span class="cf">if</span> <span class="op">(</span>fitted<span class="op">.</span>status<span class="op">()</span> <span class="op">!=</span> adaptation_status<span class="op">::</span>success<span class="op">)</span></span>
-<span id="cb35-4"><a href="#cb35-4" tabindex="-1"></a>  <span class="cf">throw</span> <span class="bu">std::</span>runtime_error<span class="op">(</span><span class="st">&quot;Gaussian adaptation failed&quot;</span><span class="op">);</span></span>
-<span id="cb35-5"><a href="#cb35-5" tabindex="-1"></a></span>
-<span id="cb35-6"><a href="#cb35-6" tabindex="-1"></a>adaptive_model objective<span class="op">(</span><span class="bu">std::</span>cref<span class="op">(</span>value<span class="op">),</span> fitted<span class="op">);</span></span>
-<span id="cb35-7"><a href="#cb35-7" tabindex="-1"></a>adaptive_model derivatives<span class="op">(</span><span class="bu">std::</span>cref<span class="op">(</span>score<span class="op">),</span> fitted<span class="op">);</span></span>
-<span id="cb35-8"><a href="#cb35-8" tabindex="-1"></a><span class="kw">auto</span> log_value <span class="op">=</span> quadLik<span class="op">::</span>log_likelihood<span class="op">(</span>rule<span class="op">,</span> objective<span class="op">,</span> workspace<span class="op">,</span> p<span class="op">);</span></span>
-<span id="cb35-9"><a href="#cb35-9" tabindex="-1"></a><span class="kw">auto</span> with_score <span class="op">=</span> quadLik<span class="op">::</span>log_likelihood<span class="op">(</span>rule<span class="op">,</span> derivatives<span class="op">,</span> workspace<span class="op">,</span> p<span class="op">);</span></span></code></pre></div>
-<p>Each adapter uses its integrand’s layout. In <code>eval_log()</code>,
-supply only the conditional log likelihood and the requested parameter
-derivatives. The adapter adds the correction to the log likelihood. The
-rule then scales all the outputs together. With an ordinary
-<code>eval()</code> integrand, the adapter multiplies every column by
-the correction factor.</p>
-<p>The transform owns the mode and factor. Each wrapper copies the
-transform. Here <code>std::cref</code> borrows the two integrands, so
-keep them alive at stable addresses through integration. To let a
-wrapper own its model, pass the model directly to copy it or use
-<code>std::move</code> to transfer it.</p>
-<p>To fit and wrap the model in one step, use
-<code>adaptive_model(value, workspace)</code>. Call
-<code>transform()</code> on the wrapper to reuse the fit. Both this
-constructor and <code>adaptive_transform(value, workspace)</code> accept
-an optional third argument of type <code>adaptive_options</code> for the
-BFGS settings.</p>
-<p>Both constructors that fit the mode use the identity transform on
-failure. Check <code>status()</code> to distinguish
-<code>optimizer_failure</code> from <code>invalid_curvature</code>. A
-successful fit can also give the identity. To accept the fallback, omit
-the status check above.</p>
-<p>For a column vector <span class="math inline">\(x\)</span>, the
-transformed node is <span class="math inline">\(u = \mu + Lx\)</span>.
-If <span class="math inline">\(H\)</span> is the negative Hessian of the
-log posterior at the mode, <span class="math inline">\(LL^\mathsf{T} =
-H^{-1}\)</span>. Use <code>mode()</code>, <code>lower_factor()</code>
-and <code>log_det()</code> to read <span class="math inline">\(\mu\)</span>, <span class="math inline">\(L\)</span> and <span class="math inline">\(\log|\det L|\)</span>. References to the mode and
-factor remain valid for the lifetime of the unchanged transform.</p>
-<p>To use your own solver, <code>mode_problem</code> gives the negative
-log posterior and its derivatives, including the standard normal prior.
-If you already have the mode and lower triangular factor, supply them to
-skip BFGS. In this case, the model needs no point derivatives.</p>
+<span id="cb35-2"><a href="#cb35-2" tabindex="-1"></a>adaptive_model objective<span class="op">(</span><span class="bu">std::</span>cref<span class="op">(</span>value<span class="op">),</span> workspace<span class="op">);</span></span>
+<span id="cb35-3"><a href="#cb35-3" tabindex="-1"></a><span class="kw">auto</span> log_value <span class="op">=</span> quadLik<span class="op">::</span>log_likelihood<span class="op">(</span>rule<span class="op">,</span> objective<span class="op">,</span> workspace<span class="op">,</span> p<span class="op">);</span></span>
+<span id="cb35-4"><a href="#cb35-4" tabindex="-1"></a></span>
+<span id="cb35-5"><a href="#cb35-5" tabindex="-1"></a>adaptive_model derivatives<span class="op">(</span><span class="bu">std::</span>cref<span class="op">(</span>score<span class="op">),</span> <span class="bu">std::</span>cref<span class="op">(</span>objective<span class="op">.</span>transform<span class="op">()));</span></span>
+<span id="cb35-6"><a href="#cb35-6" tabindex="-1"></a><span class="kw">auto</span> with_score <span class="op">=</span> quadLik<span class="op">::</span>log_likelihood<span class="op">(</span>rule<span class="op">,</span> derivatives<span class="op">,</span> workspace<span class="op">,</span> p<span class="op">);</span></span></code></pre></div>
+<p>In <code>eval_log()</code>, return the conditional log likelihood and
+any requested parameter derivatives. quadLik transforms the nodes,
+adjusts the weights and scales the outputs together. The second model
+needs no point derivatives.</p>
+<p>The example borrows both models and the fitted transform. Keep the
+models and <code>objective</code> alive at stable addresses until both
+calls finish. Pass <code>objective.transform()</code> without
+<code>std::cref</code> to give the second wrapper its own copy. To store
+a fit separately, use
+<code>adaptive_transform fitted(value, workspace)</code>. Both fitting
+constructors accept <code>adaptive_options</code> as a third argument
+for the BFGS settings.</p>
+<div id="when-adaptation-fails" class="section level3">
+<h3>When adaptation fails</h3>
+<p>If the optimizer fails or the curvature at the mode is invalid,
+quadLik uses the original fixed nodes. You can accept this fallback
+without checking the status. Fixed nodes may need a higher order for the
+same accuracy. If that matters for your model, inspect
+<code>objective.transform().status()</code> and repeat the calculation
+at a higher order when the status differs from
+<code>adaptation_status::success</code>. The other two values,
+<code>optimizer_failure</code> and <code>invalid_curvature</code>, tell
+you which step failed.</p>
+</div>
+<div id="supply-a-mode-and-factor" class="section level3">
+<h3>Supply a mode and factor</h3>
+<p>If you use your own optimizer, <code>mode_problem</code> gives the
+negative log posterior and its derivatives, including the standard
+normal prior. Given a mode <span class="math inline">\(\mu\)</span> and
+the negative Hessian <span class="math inline">\(H\)</span> of the log
+posterior at the mode, supply the lower triangular factor <span class="math inline">\(L\)</span> such that <span class="math inline">\(LL^\mathsf{T} = H^{-1}\)</span>. quadLik uses
+<span class="math inline">\(u = \mu + Lx\)</span> for a standard normal
+node <span class="math inline">\(x\)</span> and skips the mode
+search.</p>
 <div class="sourceCode" id="cb36"><pre class="sourceCode cpp"><code class="sourceCode cpp"><span id="cb36-1"><a href="#cb36-1" tabindex="-1"></a>adaptive_transform supplied<span class="op">(</span>mu<span class="op">,</span> L<span class="op">);</span></span>
-<span id="cb36-2"><a href="#cb36-2" tabindex="-1"></a>adaptive_model adapted<span class="op">(</span>score<span class="op">,</span> supplied<span class="op">);</span></span>
+<span id="cb36-2"><a href="#cb36-2" tabindex="-1"></a>adaptive_model adapted<span class="op">(</span><span class="bu">std::</span>cref<span class="op">(</span>score<span class="op">),</span> <span class="bu">std::</span>cref<span class="op">(</span>supplied<span class="op">));</span></span>
 <span id="cb36-3"><a href="#cb36-3" tabindex="-1"></a><span class="kw">auto</span> result <span class="op">=</span> quadLik<span class="op">::</span>log_likelihood<span class="op">(</span>rule<span class="op">,</span> adapted<span class="op">,</span> workspace<span class="op">,</span> p<span class="op">);</span></span></code></pre></div>
-<p>The constructor copies a nonempty <code>arma::vec</code> and a
-matching square <code>arma::mat</code>. Both must be finite. The
-diagonal must be positive and the entries above it must be zero. Invalid
-inputs throw <code>std::invalid_argument</code>.</p>
-<p>For a custom node loop, call
-<code>supplied.apply(x, n, u, log_weights)</code> directly. Supply three
-disjoint buffers. Store <code>x</code> and <code>u</code> as
-column-major matrices with <code>n</code> rows and
-<code>supplied.n_vars()</code> columns. For each row,
-<code>apply()</code> writes the transformed node and one log correction
-<span class="math inline">\(\log|\det L| + (x^\mathsf{T}x -
-u^\mathsf{T}u)/2\)</span>.</p>
-<p>Add this correction once to the log likelihood at <code>u</code>
-before scaling. The correction excludes the quadrature weight. If your
-model does this in <code>eval_log()</code>, integrate it directly.
-Wrapping it in <code>adaptive_model</code> would apply the correction
-twice. To save <code>u</code> instead of the incoming points
-<code>x</code>, override <code>eval_with_points()</code> and use the
-supplied stride.</p>
-<p>For a scalar density-score Hessian with fixed physical nodes, save
-<span class="math inline">\(s\mu\)</span> and <span class="math inline">\(sL\)</span> at the anchor standard deviation <span class="math inline">\(s\)</span>. At a trial standard deviation <span class="math inline">\(s_2\)</span>, divide both saved quantities by
-<span class="math inline">\(s_2\)</span> before you construct the
-supplied transform.</p>
+<p>The transform copies a nonempty <code>arma::vec</code> and a matching
+square <code>arma::mat</code>. Both must be finite. The diagonal must be
+positive and the entries above it must be zero. Invalid inputs throw
+<code>std::invalid_argument</code>.</p>
+</div>
 </div>
 <div id="use-the-c-headers-in-an-r-package" class="section level2">
 <h2>Use the C++ headers in an R package</h2>

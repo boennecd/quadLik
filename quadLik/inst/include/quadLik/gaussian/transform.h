@@ -85,17 +85,19 @@ public:
 };
 
 /**
- * Own the Gaussian transform and the model. Pass std::cref(model) to borrow
- * the model explicitly. For ordinary batches, multiply every output by the
+ * Own the model and transform by default. Pass std::cref(model) or
+ * std::cref(transform) to borrow either one. Keep borrowed objects alive
+ * at stable addresses and leave the transform unchanged through integration.
+ * For ordinary batches, multiply every output by the
  * Jacobian and normal density ratio. For log batches, add the log correction
  * only to the log likelihood. The rule scales the outputs together.
  */
-template<class Model>
+template<class Model, class Transform = adaptive_transform>
 class adaptive_model final : public integrand {
   std::decay_t<Model> model;
   integrand const &problem() const { return likelihood_detail::as_integrand(model); }
   size_t const v_n_out{problem().n_out()};
-  adaptive_transform mapping;
+  std::decay_t<Transform> mapping;
 
   template<bool Save>
   void eval_impl(double const *, size_t, double *, simple_mem_stack<double> &,
@@ -106,12 +108,12 @@ public:
   adaptive_model(T &&problem, simple_mem_stack<double> &mem,
                  adaptive_options const &options = {});
 
-  /// Copy a transform without refitting. Only the input dimension must match.
+  /// Reuse a transform without refitting. Only the input dimension must match.
   template<class T>
-  adaptive_model(T &&problem, adaptive_transform const &transform);
+  adaptive_model(T &&problem, Transform const &map);
 
   adaptive_transform const &transform() const { return mapping; }
-  size_t n_vars() const override { return mapping.n_vars(); }
+  size_t n_vars() const override { return transform().n_vars(); }
   size_t n_out() const override { return v_n_out; }
 
   void eval(double const *x, size_t n, double * __restrict__ out,
@@ -139,6 +141,10 @@ adaptive_model(Model, simple_mem_stack<double> &, adaptive_options const & = {})
 
 template<class Model>
 adaptive_model(Model, adaptive_transform const &) -> adaptive_model<Model>;
+
+template<class Model>
+adaptive_model(Model, std::reference_wrapper<adaptive_transform const>)
+  -> adaptive_model<Model, std::reference_wrapper<adaptive_transform const>>;
 
 /**
  * Evaluate a conditional model under N(0, Sigma). The two-argument

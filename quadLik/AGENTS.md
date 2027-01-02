@@ -58,6 +58,23 @@ The repository's `AGENTS.md` is a symlink to this file.
   independent of R types so that bindings for other languages can reuse the C++
   algorithms.
 
+## Ownership in public C++ interfaces
+
+- When adding or reviewing a constructor, factory or wrapper, trace every
+  stored input through the call chain. Look for large copies and repeated
+  copies in hot paths, including copies of already prepared objects.
+- Own stored inputs by default. Copy named objects and move temporaries
+  when moving preserves ownership. Moving an Armadillo view can retain
+  external storage. Copy its data when the result must own it.
+- Offer explicit borrowing with `std::cref` when an input can safely outlive
+  the wrapper and copying it can be costly. Let callers choose independently
+  for each input. Borrow a complete validated object when its parts share
+  cached state, such as a factor and its log determinant.
+- Document lifetimes, address stability and which inputs must stay unchanged.
+  Test that owners survive the original inputs, moves preserve the result
+  and borrowers use the original object. Measure allocations or timings
+  before claiming a performance gain.
+
 ## Armadillo interface
 
 - Keep the pointer-based implementation as the core of the package.
