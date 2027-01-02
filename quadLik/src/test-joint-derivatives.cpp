@@ -90,6 +90,73 @@ context("Joint likelihood derivatives") {
     expect_true(value(limited) == value(term));
   }
 
+  test_that("reusing a transform preserves model ownership and explicit borrowing") {
+    simple_mem_stack<double> mem;
+    exponential term({.2}, false);
+    auto make = [&] {
+      adaptive_transform fitted(term, mem);
+      return adaptive_model(move_only({.2}, false), fitted);
+    };
+    auto returned = make();
+    auto moved = std::move(returned);
+    adaptive_model owned(term, moved.transform());
+    adaptive_model borrowed(std::cref(term), moved.transform());
+    term.b[0] = .3;
+    auto value = [&](integrand const &model) {
+      return integrate(hermite{12}, model, mem)[0];
+    };
+    expect_true(std::abs(value(moved) - std::exp(.02)) < 1e-13);
+    expect_true(std::abs(value(owned) - std::exp(.02)) < 1e-13);
+    expect_true(std::abs(value(borrowed) - std::exp(.045)) < 1e-13);
+  }
+
+  test_that("temporary wrappers return owned transforms and transfer large factors") {
+    constexpr size_t d = 17;
+    exponential term(arma::zeros<arma::vec>(d));
+    adaptive_transform map(term.b, arma::eye(d, d));
+    auto const *factor = map.lower_factor().memptr();
+    adaptive_model owned(std::cref(term), std::move(map));
+    expect_true(owned.transform().lower_factor().memptr() == factor);
+
+    using wrapper = decltype(owned);
+    static_assert(std::is_same_v<decltype(std::move(owned).transform()), adaptive_transform>);
+    static_assert(std::is_same_v<decltype(std::declval<wrapper const &&>().transform()),
+                                 adaptive_transform>);
+    auto const &saved = std::move(owned).transform();
+    expect_true(saved.lower_factor().memptr() == factor);
+    auto const &copy = adaptive_model(term, std::cref(saved)).transform();
+    expect_true(copy.lower_factor().memptr() != factor);
+    expect_true(arma::approx_equal(copy.lower_factor(), arma::eye(d, d), "absdiff", 0.));
+    expect_true(arma::approx_equal(saved.lower_factor(), arma::eye(d, d), "absdiff", 0.));
+  }
+
+  test_that("models can borrow a complete transform independently of the integrand") {
+    simple_mem_stack<double> mem;
+    exponential value({.5}, false), second({.5});
+    adaptive_model objective(std::cref(value), mem);
+    auto const &map = objective.transform();
+    adaptive_model owned(second, map);
+    adaptive_model reused(std::cref(second), std::cref(map));
+    adaptive_model moved(move_only({.5}, true), std::cref(map));
+    expect_true(&owned.transform() != &map);
+    expect_true(&reused.transform() == &map);
+    expect_true(&moved.transform() == &map);
+    auto const expected = log_likelihood(hermite{7}, owned, mem, 1);
+    expect_true(log_likelihood(hermite{7}, reused, mem, 1) == expected);
+    expect_true(log_likelihood(hermite{7}, moved, mem, 1) == expected);
+    std::vector<double> out(reused.n_out());
+    log_likelihood(out.data(), hermite{7}, reused, mem, 1, 3);
+    auto const split = log_likelihood(hermite{7}, owned, mem, 1, 3);
+    expect_true(out == split);
+    log_likelihood(out.data(), genz_keister_cached{5}, reused, mem, 1);
+    auto const sparse = log_likelihood(genz_keister_cached{5}, owned, mem, 1);
+    expect_true(out == sparse);
+    CATCH_REQUIRE_THROWS_AS(log_likelihood(nullptr, hermite{7}, reused, mem, 1),
+                            std::invalid_argument);
+    exponential other({.1, .2});
+    CATCH_REQUIRE_THROWS_AS(adaptive_model(other, std::cref(map)), std::invalid_argument);
+  }
+
   test_that("the constructor selects the callback independently of the result scale") {
     struct both final : integrand {
       mutable bool raw_called = false, log_called = false;
@@ -134,6 +201,9 @@ context("Joint likelihood derivatives") {
     check(hermite{7}, scaled);
     check(genz_keister_cached{7}, scaled);
     check(genz_keister{7}, adapted);
+    adaptive_model const reused(scaled, adapted.transform());
+    check(hermite{7}, reused);
+    check(genz_keister_cached{7}, reused);
   }
 
   test_that("an initial zero batch keeps its saved coordinates and mass") {
@@ -635,20 +705,12 @@ context("Joint likelihood derivatives") {
       }
     };
     // Use the exact transform u = a + x independently of mode convergence.
-    struct shifted final : integrand {
-      tilt term;
-      explicit shifted(double a) : integrand(full), term(a) {}
-      size_t n_vars() const override { return 1; }
-      size_t n_out() const override { return 3; }
-      void eval_log(double const *x, size_t n, double *out,
-                    simple_mem_stack<double> &mem) const override {
-        gaussian::detail::adaptive_batch(term, arma::vec{term.a}, arma::eye<arma::mat>(1,1),
-                                         0., x, n, out, mem);
-      }
-    };
     simple_mem_stack<double> mem;
     for(double a : {0., 40.}) {
-      auto raw = integrate(hermite{3}, shifted(a), mem);
+      tilt const term(a);
+      adaptive_transform const shift(arma::vec{a}, arma::eye<arma::mat>(1,1));
+      adaptive_model const shifted(term, shift);
+      auto raw = integrate(hermite{3}, shifted, mem);
       expect_true(std::abs(raw[0]-1.) < 1e-12);
       expect_true(std::abs(raw[1]) < 1e-12);
       expect_true(std::abs(raw[2]) < 1e-12);
@@ -660,6 +722,15 @@ context("Joint likelihood derivatives") {
     expect_true(std::abs(result[0]-800.) < 1e-12);
     expect_true(std::abs(result[1]-40.) < 1e-12);
     expect_true(std::abs(result[2]-1.) < 1e-12);
+
+    // The new integrand selects the output layout even when the map is reused.
+    exponential score({40.}, false);
+    adaptive_model const reused(score, adapted.transform());
+    expect_true(reused.log_layout() == gradient);
+    auto const first = log_likelihood(hermite{3}, reused, mem, 1);
+    expect_true(first.size() == 2);
+    expect_true(std::abs(first[0]-800.) < 1e-12);
+    expect_true(std::abs(first[1]-40.) < 1e-12);
   }
 
   test_that("ordinary and log batches agree for a correlated adaptive transform") {
@@ -679,10 +750,12 @@ context("Joint likelihood derivatives") {
     arma::vec const mu{.25, -.1};
     arma::mat const C{{.7, .2}, {0., 1.3}};
     arma::mat const x{{.2,-1.}, {.5,.3}, {0.,0.}};
-    double const jacobian = std::log(.7*1.3);
-    arma::mat expected(3,2), actual(3,2);
-    gaussian::detail::adaptive_batch(raw, mu, C, jacobian, x.memptr(), 3, expected.memptr(), mem);
-    gaussian::detail::adaptive_batch(term, mu, C, jacobian, x.memptr(), 3, actual.memptr(), mem);
+    adaptive_transform const map(mu, C.t());
+    adaptive_model const ordinary_adapter(raw, map);
+    adaptive_model const log_adapter(term, map);
+    auto const expected = quadLik::eval(ordinary_adapter, x, mem);
+    arma::mat actual(3,2);
+    log_adapter.eval_log(x.memptr(), 3, actual.memptr(), mem);
     likelihood_detail::exponentiate(actual.memptr(), 3, 2, gradient);
     expect_true(arma::abs(actual - expected).max() < 1e-14);
     arma::mat u = x*C;
@@ -750,6 +823,10 @@ context("Joint likelihood derivatives") {
     // A lost log layout would exponentiate the survival term too early.
     adaptive_model copied(product, mem);
     verify(copied, hermite{12});
+    adaptive_transform const supplied(term.b, arma::eye<arma::mat>(2,2));
+    adaptive_model const exact(product, supplied);
+    verify(exact, hermite{3});
+    verify(exact, genz_keister_cached{5});
     rescale_problem scaled(arma::eye<arma::mat>(2,2), std::move(product));
     adaptive_model adapted(std::move(scaled), mem);
     verify(adapted, hermite{12});

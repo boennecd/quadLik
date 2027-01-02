@@ -222,13 +222,31 @@ on the chosen scale fit in a double. A node whose scaled likelihood rounds
 to zero contributes zero to all derivatives.
 Do not multiply the scores by f or add the outer product in `eval_log()`.
 
-Adaptive quadrature needs three callbacks even for a value alone.
+To fit the mode with BFGS, supply three callbacks even for a value alone.
 Implement `log_integrand()`, `log_integrand_grad_wrt_point()` (value and
 gradient) and `log_integrand_hess_wrt_point()`.
 Differentiate the conditional log likelihood with respect to the random
 effects u, or the reduced variables v if you changed coordinates. These
 derivatives help locate the mode and scale the quadrature nodes.
 The derivatives in `eval_log()` are with respect to the model parameters.
+
+For repeated calls at the same parameters, fit one
+`quadLik::gaussian::adaptive_transform map(model, workspace)` per contribution.
+If `map.status()` differs from `adaptation_status::success`, the rule uses
+fixed nodes. Check accuracy at a higher order in that case. If you already
+have the mode and lower triangular factor, use `adaptive_transform map(mu, L)`.
+This constructor skips the mode search and needs no point derivatives.
+
+Use `adaptive_model(other_model, map)` for a different output count in
+the same coordinates. The wrapper copies the transform and uses the
+layout of `other_model`. To borrow the transform, pass `std::cref(map)`
+and keep it alive and unchanged at a stable address through integration.
+You can also reuse the transform returned by
+`adapted.transform()` after fitting `adaptive_model adapted(model, workspace)`.
+Both fitting constructors accept `adaptive_options` as a third argument.
+Return the conditional outputs in `eval_log()`. Use `log_likelihood()` with
+the rule and wrapper to keep the result on the log scale. quadLik handles
+the node transformation and weights.
 
 ## Keep the model and workspace valid
 

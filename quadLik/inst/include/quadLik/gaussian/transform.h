@@ -5,6 +5,7 @@
 #include "../quadrature.h"
 #include <armadillo>
 #include <type_traits>
+#include <utility>
 #include "../detail/blas.h"
 #include <psqn-bfgs.h>
 
@@ -34,7 +35,7 @@ public:
   void hess(double const *val, double *out);
 };
 
-/// Settings for the BFGS mode search in adaptive_model.
+/// Settings for the BFGS mode search in adaptive_model and adaptive_transform.
 /// Set only the fields you need before constructing the model.
 struct adaptive_options {
   double rel_eps = 1e-6;           ///< Relative tolerance for the objective.
@@ -44,39 +45,62 @@ struct adaptive_options {
   double gr_tol = -1;              ///< Gradient norm tolerance. Negative disables the check.
 };
 
+enum class adaptation_status { success, optimizer_failure, invalid_curvature };
+
 /**
- * Takes the integral
- *
- *   int phi(x)g(x)dx
- *
- * and makes it adaptive by working with
- *
- *   int phi(x, mu, Psi)phi(x, mu, Psi)^(-1)phi(x)g(x)dx
- *
- * where mu is the mode of the log of the integrand and Psi is the inverse of
- * the negative Hessian of the log of the integrand. This is then transformed to
- *
- *   |Psi|^(1/2)int phi(x)[phi(x)^(-1)phi(mu + C.x)g(mu + C.x)]dx
- *                        |-----------------------------------|
- *                                        h(x)
- *
- * where C.C^T = Psi is the Cholesky decomposition of Psi.
+ * Own the change of variables u = mu + L x for standard normal x.
+ * The lower triangular L satisfies L L' = inverse(H), where H is the
+ * negative log posterior Hessian at the mode. No integrand, workspace
+ * or output count is retained. Share a const transform across workers.
  */
-template<class Model>
+class adaptive_transform {
+  arma::vec mu;
+  arma::mat L;
+  double log_jacobian = 0;
+  adaptation_status state = adaptation_status::success;
+
+  bool valid_factor() const;
+
+public:
+  /// Fit with BFGS. On failure, use the identity and report the reason.
+  adaptive_transform(
+    integrand const &problem, simple_mem_stack<double> &mem,
+    adaptive_options const &options = {});
+
+  /// Copy a finite mode and lower triangular factor with positive diagonal.
+  /// Invalid inputs throw std::invalid_argument. This path does not fit a mode.
+  adaptive_transform(arma::vec const &mode, arma::mat const &lower_factor);
+
+  size_t n_vars() const { return mu.n_elem; }
+  arma::vec const &mode() const & { return mu; }
+  arma::vec mode() const && { return mu; }
+  arma::mat const &lower_factor() const & { return L; }
+  arma::mat lower_factor() const && { return L; }
+  double log_det() const { return log_jacobian; }
+  adaptation_status status() const { return state; }
+
+  /// x and u are column-major n by n_vars() matrices with one node per row.
+  /// Write log|det L| + (x'x - u'u)/2 per node to log_weights[n].
+  /// Supply three disjoint buffers. No quadrature weights are included.
+  /// If you call apply() inside a callback, also override eval_with_points()
+  /// to save u with the supplied stride. The default saves x first.
+  void apply(double const *x, size_t n, double *u, double *log_weights) const;
+};
+
+/**
+ * Own the model and transform by default. Pass std::cref(model) or
+ * std::cref(transform) to borrow either one. Keep borrowed objects alive
+ * at stable addresses and leave the transform unchanged through integration.
+ * For ordinary batches, multiply every output by the
+ * Jacobian and normal density ratio. For log batches, add the log correction
+ * only to the log likelihood. The rule scales the outputs together.
+ */
+template<class Model, class Transform = adaptive_transform>
 class adaptive_model final : public integrand {
   std::decay_t<Model> model;
   integrand const &problem() const { return likelihood_detail::as_integrand(model); }
-  size_t const v_n_vars{problem().n_vars()},
-               v_n_out{problem().n_out()};
-
-  /**
-   * the Cholesky decomposition of the -H^(-1) where H is the Hessian at the
-   * mode
-   */
-  arma::mat C;
-  /// the mode
-  arma::vec mu;
-  double log_jacobian = 0.;
+  size_t const v_n_out{problem().n_out()};
+  std::decay_t<Transform> mapping;
 
   template<bool Save>
   void eval_impl(double const *, size_t, double *, simple_mem_stack<double> &,
@@ -87,7 +111,15 @@ public:
   adaptive_model(T &&problem, simple_mem_stack<double> &mem,
                  adaptive_options const &options = {});
 
-  size_t n_vars() const override { return v_n_vars; }
+  /// Copy, move or explicitly borrow a prepared transform of matching dimension.
+  template<class T>
+  adaptive_model(T &&problem, Transform map);
+
+  /// Only a live wrapper can lend its transform.
+  adaptive_transform const &transform() const & { return mapping; }
+  adaptive_transform transform() && { return std::move(mapping); }
+  adaptive_transform transform() const && { return mapping; }
+  size_t n_vars() const override { return transform().n_vars(); }
   size_t n_out() const override { return v_n_out; }
 
   void eval(double const *x, size_t n, double * __restrict__ out,
@@ -112,6 +144,13 @@ public:
 template<class Model>
 adaptive_model(Model, simple_mem_stack<double> &, adaptive_options const & = {})
   -> adaptive_model<Model>;
+
+template<class Model>
+adaptive_model(Model, adaptive_transform const &) -> adaptive_model<Model>;
+
+template<class Model>
+adaptive_model(Model, std::reference_wrapper<adaptive_transform const>)
+  -> adaptive_model<Model, std::reference_wrapper<adaptive_transform const>>;
 
 /**
  * Evaluate a conditional model under N(0, Sigma). The two-argument

@@ -78,6 +78,28 @@ inline void log_likelihood(double *values, std::size_t n_out, std::size_t p) {
     [values](std::size_t i, double value){ values[i] = value; });
 }
 
+/// Write the log likelihood and derivatives into problem.n_out() doubles.
+/// As for integrate(), use a buffer disjoint from the model and workspace.
+template<class Rule, class... Options>
+inline void log_likelihood(double *values, Rule const &rule, integrand const &problem,
+                           simple_mem_stack<double> &workspace,
+                           std::size_t p, Options&&... options) {
+  auto const width = problem.n_out();
+  if(!values || !width)
+    throw std::invalid_argument("Supply a log likelihood output buffer");
+  auto const layout = problem.log_layout();
+  if(layout && width > 1 && likelihood_detail::parameter_count(width, *layout) != p)
+    throw std::invalid_argument("Parameter count differs from the log likelihood layout");
+  double shift = 0.;
+  if constexpr(likelihood_detail::returns_log_scale<Rule>) {
+    likelihood_detail::rule_output out(values, &shift);
+    likelihood_detail::dispatch(out, rule, problem, workspace, std::forward<Options>(options)...);
+  } else
+    quadLik::integrate(values, rule, problem, workspace, std::forward<Options>(options)...);
+  log_likelihood(values, width, p);
+  values[0] += shift;
+}
+
 /// Integrate first, then transform the result after post_process(). The
 /// pointwise log_integrand() callback serves a different purpose in adaptation.
 template<class Rule, class... Options>
@@ -85,17 +107,7 @@ inline std::vector<double> log_likelihood(Rule const &rule, integrand const &pro
                                           simple_mem_stack<double> &workspace,
                                           std::size_t p, Options&&... options) {
   std::vector<double> values(problem.n_out());
-  auto const layout = problem.log_layout();
-  if(layout && values.size() > 1 && likelihood_detail::parameter_count(values.size(), *layout) != p)
-    throw std::invalid_argument("Parameter count differs from the log likelihood layout");
-  double shift = 0.;
-  if constexpr(likelihood_detail::returns_log_scale<Rule>) {
-    likelihood_detail::rule_output out(values.data(), &shift);
-    likelihood_detail::dispatch(out, rule, problem, workspace, std::forward<Options>(options)...);
-  } else
-    quadLik::integrate(values.data(), rule, problem, workspace, std::forward<Options>(options)...);
-  log_likelihood(values.data(), values.size(), p);
-  values[0] += shift;
+  log_likelihood(values.data(), rule, problem, workspace, p, std::forward<Options>(options)...);
   return values;
 }
 

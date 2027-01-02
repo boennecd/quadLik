@@ -1124,7 +1124,67 @@ normal distribution. For a nonzero mean <span class="math inline">\(m\)</span>, 
 m + v\)</span> and integrate over the centered variable <span class="math inline">\(v\)</span>. For example, a predictor <span class="math inline">\(\eta + Zu\)</span> becomes <span class="math inline">\((\eta + Zm) + Zv\)</span>.</p>
 <p>For <code>quadLik::gaussian::adaptive_model</code>, supply the log
 integrand and its gradient and Hessian with respect to the integration
-point.</p>
+point to fit the mode.</p>
+</div>
+</div>
+<div id="reuse-a-gaussian-transform" class="section level2">
+<h2>Reuse a Gaussian transform</h2>
+<p>An optimizer may request the likelihood and then the score at the
+same parameters. Fit the mode once for each cluster and reuse the
+transform for the second call. Fit again when the parameters change. If
+a cluster has a separate contribution for delayed entry, give it its own
+transform.</p>
+<p>Here <code>value</code> supplies the conditional log likelihood. The
+<code>score</code> model also supplies its gradient with respect to the
+<code>p</code> parameters. Both models use the same random effects in
+the same coordinates.</p>
+<div class="sourceCode" id="cb35"><pre class="sourceCode cpp"><code class="sourceCode cpp"><span id="cb35-1"><a href="#cb35-1" tabindex="-1"></a><span class="kw">using</span> <span class="kw">namespace</span> quadLik<span class="op">::</span>gaussian<span class="op">;</span></span>
+<span id="cb35-2"><a href="#cb35-2" tabindex="-1"></a>adaptive_model objective<span class="op">(</span><span class="bu">std::</span>cref<span class="op">(</span>value<span class="op">),</span> workspace<span class="op">);</span></span>
+<span id="cb35-3"><a href="#cb35-3" tabindex="-1"></a><span class="kw">auto</span> log_value <span class="op">=</span> quadLik<span class="op">::</span>log_likelihood<span class="op">(</span>rule<span class="op">,</span> objective<span class="op">,</span> workspace<span class="op">,</span> p<span class="op">);</span></span>
+<span id="cb35-4"><a href="#cb35-4" tabindex="-1"></a></span>
+<span id="cb35-5"><a href="#cb35-5" tabindex="-1"></a>adaptive_model derivatives<span class="op">(</span><span class="bu">std::</span>cref<span class="op">(</span>score<span class="op">),</span> <span class="bu">std::</span>cref<span class="op">(</span>objective<span class="op">.</span>transform<span class="op">()));</span></span>
+<span id="cb35-6"><a href="#cb35-6" tabindex="-1"></a><span class="kw">auto</span> with_score <span class="op">=</span> quadLik<span class="op">::</span>log_likelihood<span class="op">(</span>rule<span class="op">,</span> derivatives<span class="op">,</span> workspace<span class="op">,</span> p<span class="op">);</span></span></code></pre></div>
+<p>In <code>eval_log()</code>, return the conditional log likelihood and
+any requested parameter derivatives. quadLik transforms the nodes,
+adjusts the weights and scales the outputs together. The second model
+needs no point derivatives.</p>
+<p>The example borrows both models and the fitted transform. Keep the
+models and <code>objective</code> alive at stable addresses until both
+calls finish. Pass <code>objective.transform()</code> without
+<code>std::cref</code> to give the second wrapper its own copy. To store
+a fit separately, use
+<code>adaptive_transform fitted(value, workspace)</code>. Both fitting
+constructors accept <code>adaptive_options</code> as a third argument
+for the BFGS settings.</p>
+<div id="when-adaptation-fails" class="section level3">
+<h3>When adaptation fails</h3>
+<p>If the optimizer fails or the curvature at the mode is invalid,
+quadLik uses the original fixed nodes. You can accept this fallback
+without checking the status. Fixed nodes may need a higher order for the
+same accuracy. If that matters for your model, inspect
+<code>objective.transform().status()</code> and repeat the calculation
+at a higher order when the status differs from
+<code>adaptation_status::success</code>. The other two values,
+<code>optimizer_failure</code> and <code>invalid_curvature</code>, tell
+you which step failed.</p>
+</div>
+<div id="supply-a-mode-and-factor" class="section level3">
+<h3>Supply a mode and factor</h3>
+<p>If you use your own optimizer, <code>mode_problem</code> gives the
+negative log posterior and its derivatives, including the standard
+normal prior. Given a mode <span class="math inline">\(\mu\)</span> and
+the negative Hessian <span class="math inline">\(H\)</span> of the log
+posterior at the mode, supply the lower triangular factor <span class="math inline">\(L\)</span> such that <span class="math inline">\(LL^\mathsf{T} = H^{-1}\)</span>. quadLik uses
+<span class="math inline">\(u = \mu + Lx\)</span> for a standard normal
+node <span class="math inline">\(x\)</span> and skips the mode
+search.</p>
+<div class="sourceCode" id="cb36"><pre class="sourceCode cpp"><code class="sourceCode cpp"><span id="cb36-1"><a href="#cb36-1" tabindex="-1"></a>adaptive_transform supplied<span class="op">(</span>mu<span class="op">,</span> L<span class="op">);</span></span>
+<span id="cb36-2"><a href="#cb36-2" tabindex="-1"></a>adaptive_model adapted<span class="op">(</span><span class="bu">std::</span>cref<span class="op">(</span>score<span class="op">),</span> <span class="bu">std::</span>cref<span class="op">(</span>supplied<span class="op">));</span></span>
+<span id="cb36-3"><a href="#cb36-3" tabindex="-1"></a><span class="kw">auto</span> result <span class="op">=</span> quadLik<span class="op">::</span>log_likelihood<span class="op">(</span>rule<span class="op">,</span> adapted<span class="op">,</span> workspace<span class="op">,</span> p<span class="op">);</span></span></code></pre></div>
+<p>The transform copies a nonempty <code>arma::vec</code> and a matching
+square <code>arma::mat</code>. Both must be finite. The diagonal must be
+positive and the entries above it must be zero. Invalid inputs throw
+<code>std::invalid_argument</code>.</p>
 </div>
 </div>
 <div id="use-the-c-headers-in-an-r-package" class="section level2">
@@ -1146,15 +1206,15 @@ compiler flags and libraries.</p>
 <p>Add these lines to <code>NAMESPACE</code>. Replace
 <code>yourPackage</code> with the package name in
 <code>DESCRIPTION</code>.</p>
-<div class="sourceCode" id="cb37"><pre class="sourceCode r"><code class="sourceCode r"><span id="cb37-1"><a href="#cb37-1" tabindex="-1"></a><span class="fu">useDynLib</span>(yourPackage, <span class="at">.registration =</span> <span class="cn">TRUE</span>)</span>
-<span id="cb37-2"><a href="#cb37-2" tabindex="-1"></a><span class="fu">importFrom</span>(Rcpp, sourceCpp)</span></code></pre></div>
+<div class="sourceCode" id="cb39"><pre class="sourceCode r"><code class="sourceCode r"><span id="cb39-1"><a href="#cb39-1" tabindex="-1"></a><span class="fu">useDynLib</span>(yourPackage, <span class="at">.registration =</span> <span class="cn">TRUE</span>)</span>
+<span id="cb39-2"><a href="#cb39-2" tabindex="-1"></a><span class="fu">importFrom</span>(Rcpp, sourceCpp)</span></code></pre></div>
 <p>Run <code>Rcpp::compileAttributes()</code> from the package root to
 generate the R and C++ bindings. To make the examples available to users
 of your package, add the exports for the functions you included.</p>
-<div class="sourceCode" id="cb38"><pre class="sourceCode r"><code class="sourceCode r"><span id="cb38-1"><a href="#cb38-1" tabindex="-1"></a><span class="fu">export</span>(poisson_likelihood)</span>
-<span id="cb38-2"><a href="#cb38-2" tabindex="-1"></a><span class="fu">export</span>(check_poisson_derivatives)</span>
-<span id="cb38-3"><a href="#cb38-3" tabindex="-1"></a><span class="fu">export</span>(check_likelihood)</span>
-<span id="cb38-4"><a href="#cb38-4" tabindex="-1"></a><span class="fu">export</span>(second_moment)</span></code></pre></div>
+<div class="sourceCode" id="cb40"><pre class="sourceCode r"><code class="sourceCode r"><span id="cb40-1"><a href="#cb40-1" tabindex="-1"></a><span class="fu">export</span>(poisson_likelihood)</span>
+<span id="cb40-2"><a href="#cb40-2" tabindex="-1"></a><span class="fu">export</span>(check_poisson_derivatives)</span>
+<span id="cb40-3"><a href="#cb40-3" tabindex="-1"></a><span class="fu">export</span>(check_likelihood)</span>
+<span id="cb40-4"><a href="#cb40-4" tabindex="-1"></a><span class="fu">export</span>(second_moment)</span></code></pre></div>
 <p>If you use roxygen2, add the namespace directives and exports in
 roxygen comments and regenerate <code>NAMESPACE</code>. Install the
 package to call the exported functions from R.</p>
@@ -1172,8 +1232,8 @@ Install Armadillo and BLAS. Set <code>PSQN_INCLUDE</code> to the
 <code>PSQN_W_LAPACK</code> undefined. From the <code>quadLik</code>
 directory in a repository checkout, compile and run the <a href="https://github.com/boennecd/quadLik/blob/main/quadLik/tools/standalone.cpp">standalone
 example</a>.</p>
-<div class="sourceCode" id="cb39"><pre class="sourceCode sh"><code class="sourceCode bash"><span id="cb39-1"><a href="#cb39-1" tabindex="-1"></a><span class="ex">g++</span> <span class="at">-std</span><span class="op">=</span>c++17 <span class="at">-Iinst</span>/include <span class="at">-I</span><span class="st">&quot;</span><span class="va">$PSQN_INCLUDE</span><span class="st">&quot;</span> tools/standalone.cpp <span class="at">-larmadillo</span> <span class="at">-lblas</span> <span class="at">-o</span> standalone</span>
-<span id="cb39-2"><a href="#cb39-2" tabindex="-1"></a><span class="ex">./standalone</span></span></code></pre></div>
+<div class="sourceCode" id="cb41"><pre class="sourceCode sh"><code class="sourceCode bash"><span id="cb41-1"><a href="#cb41-1" tabindex="-1"></a><span class="ex">g++</span> <span class="at">-std</span><span class="op">=</span>c++17 <span class="at">-Iinst</span>/include <span class="at">-I</span><span class="st">&quot;</span><span class="va">$PSQN_INCLUDE</span><span class="st">&quot;</span> tools/standalone.cpp <span class="at">-larmadillo</span> <span class="at">-lblas</span> <span class="at">-o</span> standalone</span>
+<span id="cb41-2"><a href="#cb41-2" tabindex="-1"></a><span class="ex">./standalone</span></span></code></pre></div>
 </div>
 <div id="choose-the-integration-measure" class="section level2">
 <h2>Choose the integration measure</h2>
@@ -1198,21 +1258,21 @@ pointer callback for one factor <span class="math inline">\(f(u;b) =
 \exp(bu)\)</span> with a scalar parameter <span class="math inline">\(b\)</span>. At each node, <code>eval_log()</code>
 holds <span class="math inline">\(u\)</span> fixed and differentiates
 <span class="math inline">\(bu\)</span> with respect to <span class="math inline">\(b\)</span>. The score is <span class="math inline">\(u\)</span> and the log Hessian is zero.</p>
-<div class="sourceCode" id="cb40"><pre class="sourceCode cpp"><code class="sourceCode cpp"><span id="cb40-1"><a href="#cb40-1" tabindex="-1"></a><span class="kw">struct</span> factor <span class="kw">final</span> <span class="op">:</span> quadLik<span class="op">::</span>integrand <span class="op">{</span></span>
-<span id="cb40-2"><a href="#cb40-2" tabindex="-1"></a>  <span class="dt">double</span> b<span class="op">;</span></span>
-<span id="cb40-3"><a href="#cb40-3" tabindex="-1"></a>  <span class="kw">explicit</span> factor<span class="op">(</span><span class="dt">double</span> b<span class="op">)</span></span>
-<span id="cb40-4"><a href="#cb40-4" tabindex="-1"></a>    <span class="op">:</span> integrand<span class="op">(</span>quadLik<span class="op">::</span>likelihood_outputs<span class="op">::</span>value_gradient_hessian<span class="op">),</span> b<span class="op">(</span>b<span class="op">)</span> <span class="op">{}</span></span>
-<span id="cb40-5"><a href="#cb40-5" tabindex="-1"></a>  <span class="bu">std::</span>size_t n_vars<span class="op">()</span> <span class="at">const</span> <span class="kw">override</span> <span class="op">{</span> <span class="cf">return</span> <span class="dv">1</span><span class="op">;</span> <span class="op">}</span></span>
-<span id="cb40-6"><a href="#cb40-6" tabindex="-1"></a>  <span class="bu">std::</span>size_t n_out<span class="op">()</span> <span class="at">const</span> <span class="kw">override</span> <span class="op">{</span> <span class="cf">return</span> <span class="dv">3</span><span class="op">;</span> <span class="op">}</span></span>
-<span id="cb40-7"><a href="#cb40-7" tabindex="-1"></a>  <span class="dt">void</span> eval_log<span class="op">(</span><span class="at">const</span> <span class="dt">double</span> <span class="op">*</span>u<span class="op">,</span> <span class="bu">std::</span>size_t n<span class="op">,</span> <span class="dt">double</span> <span class="op">*</span>out<span class="op">,</span></span>
-<span id="cb40-8"><a href="#cb40-8" tabindex="-1"></a>                quadLik<span class="op">::</span>simple_mem_stack<span class="op">&lt;</span><span class="dt">double</span><span class="op">&gt;</span> <span class="op">&amp;)</span> <span class="at">const</span> <span class="kw">override</span> <span class="op">{</span></span>
-<span id="cb40-9"><a href="#cb40-9" tabindex="-1"></a>    <span class="cf">for</span> <span class="op">(</span><span class="bu">std::</span>size_t i <span class="op">=</span> <span class="dv">0</span><span class="op">;</span> i <span class="op">&lt;</span> n<span class="op">;</span> <span class="op">++</span>i<span class="op">)</span> <span class="op">{</span></span>
-<span id="cb40-10"><a href="#cb40-10" tabindex="-1"></a>      out<span class="op">[</span>i<span class="op">]</span> <span class="op">=</span> b<span class="op">*</span>u<span class="op">[</span>i<span class="op">];</span></span>
-<span id="cb40-11"><a href="#cb40-11" tabindex="-1"></a>      out<span class="op">[</span>i<span class="op">+</span>n<span class="op">]</span> <span class="op">=</span> u<span class="op">[</span>i<span class="op">];</span></span>
-<span id="cb40-12"><a href="#cb40-12" tabindex="-1"></a>      out<span class="op">[</span>i<span class="op">+</span><span class="dv">2</span><span class="op">*</span>n<span class="op">]</span> <span class="op">=</span> <span class="fl">0.</span><span class="op">;</span></span>
-<span id="cb40-13"><a href="#cb40-13" tabindex="-1"></a>    <span class="op">}</span></span>
-<span id="cb40-14"><a href="#cb40-14" tabindex="-1"></a>  <span class="op">}</span></span>
-<span id="cb40-15"><a href="#cb40-15" tabindex="-1"></a><span class="op">};</span></span></code></pre></div>
+<div class="sourceCode" id="cb42"><pre class="sourceCode cpp"><code class="sourceCode cpp"><span id="cb42-1"><a href="#cb42-1" tabindex="-1"></a><span class="kw">struct</span> factor <span class="kw">final</span> <span class="op">:</span> quadLik<span class="op">::</span>integrand <span class="op">{</span></span>
+<span id="cb42-2"><a href="#cb42-2" tabindex="-1"></a>  <span class="dt">double</span> b<span class="op">;</span></span>
+<span id="cb42-3"><a href="#cb42-3" tabindex="-1"></a>  <span class="kw">explicit</span> factor<span class="op">(</span><span class="dt">double</span> b<span class="op">)</span></span>
+<span id="cb42-4"><a href="#cb42-4" tabindex="-1"></a>    <span class="op">:</span> integrand<span class="op">(</span>quadLik<span class="op">::</span>likelihood_outputs<span class="op">::</span>value_gradient_hessian<span class="op">),</span> b<span class="op">(</span>b<span class="op">)</span> <span class="op">{}</span></span>
+<span id="cb42-5"><a href="#cb42-5" tabindex="-1"></a>  <span class="bu">std::</span>size_t n_vars<span class="op">()</span> <span class="at">const</span> <span class="kw">override</span> <span class="op">{</span> <span class="cf">return</span> <span class="dv">1</span><span class="op">;</span> <span class="op">}</span></span>
+<span id="cb42-6"><a href="#cb42-6" tabindex="-1"></a>  <span class="bu">std::</span>size_t n_out<span class="op">()</span> <span class="at">const</span> <span class="kw">override</span> <span class="op">{</span> <span class="cf">return</span> <span class="dv">3</span><span class="op">;</span> <span class="op">}</span></span>
+<span id="cb42-7"><a href="#cb42-7" tabindex="-1"></a>  <span class="dt">void</span> eval_log<span class="op">(</span><span class="at">const</span> <span class="dt">double</span> <span class="op">*</span>u<span class="op">,</span> <span class="bu">std::</span>size_t n<span class="op">,</span> <span class="dt">double</span> <span class="op">*</span>out<span class="op">,</span></span>
+<span id="cb42-8"><a href="#cb42-8" tabindex="-1"></a>                quadLik<span class="op">::</span>simple_mem_stack<span class="op">&lt;</span><span class="dt">double</span><span class="op">&gt;</span> <span class="op">&amp;)</span> <span class="at">const</span> <span class="kw">override</span> <span class="op">{</span></span>
+<span id="cb42-9"><a href="#cb42-9" tabindex="-1"></a>    <span class="cf">for</span> <span class="op">(</span><span class="bu">std::</span>size_t i <span class="op">=</span> <span class="dv">0</span><span class="op">;</span> i <span class="op">&lt;</span> n<span class="op">;</span> <span class="op">++</span>i<span class="op">)</span> <span class="op">{</span></span>
+<span id="cb42-10"><a href="#cb42-10" tabindex="-1"></a>      out<span class="op">[</span>i<span class="op">]</span> <span class="op">=</span> b<span class="op">*</span>u<span class="op">[</span>i<span class="op">];</span></span>
+<span id="cb42-11"><a href="#cb42-11" tabindex="-1"></a>      out<span class="op">[</span>i<span class="op">+</span>n<span class="op">]</span> <span class="op">=</span> u<span class="op">[</span>i<span class="op">];</span></span>
+<span id="cb42-12"><a href="#cb42-12" tabindex="-1"></a>      out<span class="op">[</span>i<span class="op">+</span><span class="dv">2</span><span class="op">*</span>n<span class="op">]</span> <span class="op">=</span> <span class="fl">0.</span><span class="op">;</span></span>
+<span id="cb42-13"><a href="#cb42-13" tabindex="-1"></a>    <span class="op">}</span></span>
+<span id="cb42-14"><a href="#cb42-14" tabindex="-1"></a>  <span class="op">}</span></span>
+<span id="cb42-15"><a href="#cb42-15" tabindex="-1"></a><span class="op">};</span></span></code></pre></div>
 <p>For fixed GHQ, pass one factor directly or combine several with
 <code>likelihood_product</code>. At each node, the product adds the log
 likelihoods and concatenates the scores in factor order.</p>
@@ -1231,17 +1291,17 @@ effect.</p>
 <code>rescale_problem</code>. This factory returns a model that owns
 both factors. You can move the model and integrate it after the factory
 returns.</p>
-<div class="sourceCode" id="cb41"><pre class="sourceCode cpp"><code class="sourceCode cpp"><span id="cb41-1"><a href="#cb41-1" tabindex="-1"></a><span class="kw">using</span> <span class="kw">namespace</span> quadLik<span class="op">::</span>gaussian<span class="op">;</span></span>
-<span id="cb41-2"><a href="#cb41-2" tabindex="-1"></a><span class="kw">auto</span> make_model<span class="op">(</span><span class="at">const</span> arma<span class="op">::</span>mat <span class="op">&amp;</span>S<span class="op">)</span> <span class="op">{</span></span>
-<span id="cb41-3"><a href="#cb41-3" tabindex="-1"></a>  <span class="kw">constexpr</span> <span class="kw">auto</span> layout <span class="op">=</span> quadLik<span class="op">::</span>likelihood_outputs<span class="op">::</span>value_gradient_hessian<span class="op">;</span></span>
-<span id="cb41-4"><a href="#cb41-4" tabindex="-1"></a>  <span class="kw">auto</span> cluster <span class="op">=</span> quadLik<span class="op">::</span>integrands<span class="op">::</span>likelihood_product<span class="op">(</span></span>
-<span id="cb41-5"><a href="#cb41-5" tabindex="-1"></a>    layout<span class="op">,</span> factor<span class="op">(</span><span class="fl">.25</span><span class="op">),</span> factor<span class="op">(</span><span class="fl">.5</span><span class="op">));</span></span>
-<span id="cb41-6"><a href="#cb41-6" tabindex="-1"></a>  <span class="cf">return</span> rescale_problem<span class="op">(</span>S<span class="op">,</span> <span class="bu">std::</span>move<span class="op">(</span>cluster<span class="op">),</span> layout<span class="op">);</span></span>
-<span id="cb41-7"><a href="#cb41-7" tabindex="-1"></a><span class="op">}</span></span>
-<span id="cb41-8"><a href="#cb41-8" tabindex="-1"></a></span>
-<span id="cb41-9"><a href="#cb41-9" tabindex="-1"></a><span class="kw">auto</span> model <span class="op">=</span> make_model<span class="op">(</span>S<span class="op">);</span></span>
-<span id="cb41-10"><a href="#cb41-10" tabindex="-1"></a><span class="kw">auto</span> result <span class="op">=</span> quadLik<span class="op">::</span>log_likelihood<span class="op">(</span>hermite<span class="op">{</span>order<span class="op">},</span> model<span class="op">,</span> workspace<span class="op">,</span></span>
-<span id="cb41-11"><a href="#cb41-11" tabindex="-1"></a>                                      model<span class="op">.</span>n_parameters<span class="op">());</span></span></code></pre></div>
+<div class="sourceCode" id="cb43"><pre class="sourceCode cpp"><code class="sourceCode cpp"><span id="cb43-1"><a href="#cb43-1" tabindex="-1"></a><span class="kw">using</span> <span class="kw">namespace</span> quadLik<span class="op">::</span>gaussian<span class="op">;</span></span>
+<span id="cb43-2"><a href="#cb43-2" tabindex="-1"></a><span class="kw">auto</span> make_model<span class="op">(</span><span class="at">const</span> arma<span class="op">::</span>mat <span class="op">&amp;</span>S<span class="op">)</span> <span class="op">{</span></span>
+<span id="cb43-3"><a href="#cb43-3" tabindex="-1"></a>  <span class="kw">constexpr</span> <span class="kw">auto</span> layout <span class="op">=</span> quadLik<span class="op">::</span>likelihood_outputs<span class="op">::</span>value_gradient_hessian<span class="op">;</span></span>
+<span id="cb43-4"><a href="#cb43-4" tabindex="-1"></a>  <span class="kw">auto</span> cluster <span class="op">=</span> quadLik<span class="op">::</span>integrands<span class="op">::</span>likelihood_product<span class="op">(</span></span>
+<span id="cb43-5"><a href="#cb43-5" tabindex="-1"></a>    layout<span class="op">,</span> factor<span class="op">(</span><span class="fl">.25</span><span class="op">),</span> factor<span class="op">(</span><span class="fl">.5</span><span class="op">));</span></span>
+<span id="cb43-6"><a href="#cb43-6" tabindex="-1"></a>  <span class="cf">return</span> rescale_problem<span class="op">(</span>S<span class="op">,</span> <span class="bu">std::</span>move<span class="op">(</span>cluster<span class="op">),</span> layout<span class="op">);</span></span>
+<span id="cb43-7"><a href="#cb43-7" tabindex="-1"></a><span class="op">}</span></span>
+<span id="cb43-8"><a href="#cb43-8" tabindex="-1"></a></span>
+<span id="cb43-9"><a href="#cb43-9" tabindex="-1"></a><span class="kw">auto</span> model <span class="op">=</span> make_model<span class="op">(</span>S<span class="op">);</span></span>
+<span id="cb43-10"><a href="#cb43-10" tabindex="-1"></a><span class="kw">auto</span> result <span class="op">=</span> quadLik<span class="op">::</span>log_likelihood<span class="op">(</span>hermite<span class="op">{</span>order<span class="op">},</span> model<span class="op">,</span> workspace<span class="op">,</span></span>
+<span id="cb43-11"><a href="#cb43-11" tabindex="-1"></a>                                      model<span class="op">.</span>n_parameters<span class="op">());</span></span></code></pre></div>
 <p>The parameter order is the first factor, the second factor and then
 the lower triangle of <code>S</code>, including the diagonal, in column
 order. Each off-diagonal derivative accounts for both symmetric entries.
@@ -1298,10 +1358,10 @@ the model and workspace for the duration of the search.</p>
 <p>In <code>integrate_cluster()</code>, the caller keeps the cluster
 alive until the function returns. Both wrappers can borrow their inputs
 with <code>std::cref()</code>.</p>
-<div class="sourceCode" id="cb42"><pre class="sourceCode cpp"><code class="sourceCode cpp"><span id="cb42-1"><a href="#cb42-1" tabindex="-1"></a><span class="kw">using</span> <span class="kw">namespace</span> quadLik<span class="op">::</span>gaussian<span class="op">;</span></span>
-<span id="cb42-2"><a href="#cb42-2" tabindex="-1"></a>rescale_problem problem<span class="op">(</span>Sigma<span class="op">,</span> <span class="bu">std::</span>cref<span class="op">(</span>cluster<span class="op">));</span></span>
-<span id="cb42-3"><a href="#cb42-3" tabindex="-1"></a>adaptive_model adapted<span class="op">(</span><span class="bu">std::</span>cref<span class="op">(</span>problem<span class="op">),</span> workspace<span class="op">);</span></span>
-<span id="cb42-4"><a href="#cb42-4" tabindex="-1"></a><span class="cf">return</span> quadLik<span class="op">::</span>log_likelihood<span class="op">(</span>hermite<span class="op">{</span>k<span class="op">},</span> adapted<span class="op">,</span> workspace<span class="op">,</span> p<span class="op">);</span></span></code></pre></div>
+<div class="sourceCode" id="cb44"><pre class="sourceCode cpp"><code class="sourceCode cpp"><span id="cb44-1"><a href="#cb44-1" tabindex="-1"></a><span class="kw">using</span> <span class="kw">namespace</span> quadLik<span class="op">::</span>gaussian<span class="op">;</span></span>
+<span id="cb44-2"><a href="#cb44-2" tabindex="-1"></a>rescale_problem problem<span class="op">(</span>Sigma<span class="op">,</span> <span class="bu">std::</span>cref<span class="op">(</span>cluster<span class="op">));</span></span>
+<span id="cb44-3"><a href="#cb44-3" tabindex="-1"></a>adaptive_model adapted<span class="op">(</span><span class="bu">std::</span>cref<span class="op">(</span>problem<span class="op">),</span> workspace<span class="op">);</span></span>
+<span id="cb44-4"><a href="#cb44-4" tabindex="-1"></a><span class="cf">return</span> quadLik<span class="op">::</span>log_likelihood<span class="op">(</span>hermite<span class="op">{</span>k<span class="op">},</span> adapted<span class="op">,</span> workspace<span class="op">,</span> p<span class="op">);</span></span></code></pre></div>
 <p>Keep each borrowed model at a stable address with the same
 dimensions. Never return a wrapper that borrows a local model.</p>
 <p>With <code>std::cref(cluster)</code>, the wrapper borrows the model.
@@ -1309,10 +1369,10 @@ The model still controls how it stores its data. For example,
 <code>poisson_cluster</code> copies <code>y</code>, <code>X</code> and
 <code>Z</code>. If the caller keeps those arrays alive during
 integration, you can change the member declarations to borrow them.</p>
-<div class="sourceCode" id="cb43"><pre class="sourceCode cpp"><code class="sourceCode cpp"><span id="cb43-1"><a href="#cb43-1" tabindex="-1"></a><span class="at">const</span> arma<span class="op">::</span>vec <span class="op">&amp;</span>y<span class="op">;</span></span>
-<span id="cb43-2"><a href="#cb43-2" tabindex="-1"></a><span class="at">const</span> arma<span class="op">::</span>vec fixed<span class="op">;</span></span>
-<span id="cb43-3"><a href="#cb43-3" tabindex="-1"></a><span class="at">const</span> arma<span class="op">::</span>mat <span class="op">&amp;</span>X<span class="op">;</span></span>
-<span id="cb43-4"><a href="#cb43-4" tabindex="-1"></a><span class="at">const</span> arma<span class="op">::</span>mat <span class="op">&amp;</span>Z<span class="op">;</span></span></code></pre></div>
+<div class="sourceCode" id="cb45"><pre class="sourceCode cpp"><code class="sourceCode cpp"><span id="cb45-1"><a href="#cb45-1" tabindex="-1"></a><span class="at">const</span> arma<span class="op">::</span>vec <span class="op">&amp;</span>y<span class="op">;</span></span>
+<span id="cb45-2"><a href="#cb45-2" tabindex="-1"></a><span class="at">const</span> arma<span class="op">::</span>vec fixed<span class="op">;</span></span>
+<span id="cb45-3"><a href="#cb45-3" tabindex="-1"></a><span class="at">const</span> arma<span class="op">::</span>mat <span class="op">&amp;</span>X<span class="op">;</span></span>
+<span id="cb45-4"><a href="#cb45-4" tabindex="-1"></a><span class="at">const</span> arma<span class="op">::</span>mat <span class="op">&amp;</span>Z<span class="op">;</span></span></code></pre></div>
 <p>Keep <code>fixed</code> by value because the constructor computes it
 from <code>X * beta</code>. Moving the model into a wrapper preserves
 its references. Pass named arrays and keep their backing memory alive

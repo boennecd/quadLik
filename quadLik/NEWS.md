@@ -8,7 +8,7 @@ This is the first release of quadLik.
   Use `std::cref` to borrow a live model explicitly.
 * To customize the mode search, set the fields you need in
   `quadLik::gaussian::adaptive_options` and pass the object as the third
-  argument to `adaptive_model`. Omit it to use the defaults.
+  argument to `adaptive_model` or `adaptive_transform`. Omit it to use the defaults.
 * You can also use `std::cref` to borrow individual Armadillo inputs
   in the survival, mixed logit and Weibull terms. Moving a term into
   a Gaussian wrapper preserves these references.
@@ -32,3 +32,11 @@ This is the first release of quadLik.
   transformed points and their weighted contributions to one output.
   Use `quadLik::integrate_with_contributions()` to allocate and return
   the sums, points and masses as Armadillo objects.
+* Use `quadLik::gaussian::adaptive_transform` to fit a Gaussian transform
+  once or supply a mode and lower triangular factor. Reuse it across
+  integrands. Pass `std::cref(transform)` to borrow it instead of copying it.
+  If adaptation fails, quadrature falls back to fixed nodes as before.
+  The new `status()` member reports whether adaptation succeeded and,
+  if it failed, why.
+* Pass an output buffer as the first argument of `log_likelihood()` to
+  reuse storage across clusters. Supply space for `model.n_out()` doubles.

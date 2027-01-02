@@ -19,12 +19,11 @@ inline double mode_problem::grad
   (double const * __restrict__ val, double * __restrict__ gr){
   simple_mem_stack<double>::scope callback_memory(mem);
   double const out{-problem.log_integrand_grad_wrt_point(val, gr, mem)};
-  std::for_each(gr, gr + size(), [](double &res){ res *= -1; });
 
   double extra_term{};
   for(PSQN::psqn_uint i = 0; i < size(); ++i){
     extra_term += val[i] * val[i];
-    gr[i] += val[i];
+    gr[i] = val[i] - gr[i];
   }
   extra_term /= 2;
 
@@ -40,96 +39,163 @@ inline void mode_problem::hess(double const *val, double *out){
     out[i + i * n] += 1;
 }
 
-template<class Model>
-template<class T>
-inline adaptive_model<Model>::adaptive_model
-  (T &&inner, simple_mem_stack<double> &mem, adaptive_options const &options):
-  model(std::forward<T>(inner)) {
-    log_outputs = problem().log_layout();
-    // attempt to find the mode
-    mode_problem my_mode_problem(problem(), mem);
-    mu.zeros(n_vars());
+inline bool adaptive_transform::valid_factor() const {
+  if(!L.is_finite() || !L.is_trimatl()) return false;
+  for(size_t j = 0; j < n_vars(); ++j)
+    if(L(j,j) <= 0.) return false;
+  return true;
+}
 
-    simple_mem_stack<double>::scope scratch(mem);
-    double *bfgs_mem{mem.get(PSQN::bfgs_n_wmem(n_vars()))};
-
-    auto res = PSQN::bfgs
-      (my_mode_problem, mu.memptr(), bfgs_mem, options.rel_eps, options.max_it,
-       options.c1, options.c2, 0L, options.gr_tol);
-
-    bool succeeded = res.info == PSQN::info_code::converged;
-    if(succeeded){
-      // we compute the Hessian
-      arma::mat hess(mem.get(2 * n_vars() * n_vars()), n_vars(), n_vars(),
-                     false),
-            hess_inv(hess.end(), n_vars(), n_vars(), false);
-      my_mode_problem.hess(mu.memptr(), hess.memptr());
-
-      succeeded = arma::inv_sympd(hess_inv, hess) && arma::chol(C, hess_inv);
-    }
-
-    if(!succeeded){
-      // perform the computation with a non-adaptive version
-      mu.zeros(n_vars());
-      C.zeros(n_vars(), n_vars());
-      C.diag() += 1;
-    }
-    for(size_t j = 0; j < n_vars(); ++j)
-      log_jacobian += std::log(std::abs(C(j,j)));
-  }
+inline adaptive_transform::adaptive_transform(arma::vec const &mode, arma::mat const &lower_factor):
+  mu(mode), L(lower_factor) {
+  if(!n_vars() || n_vars() > std::numeric_limits<int>::max() || !mu.is_finite() ||
+     L.n_rows != n_vars() || L.n_cols != n_vars() || !valid_factor())
+    throw std::invalid_argument("Supply a finite mode and matching lower triangular factor with positive diagonal");
+  for(size_t j = 0; j < n_vars(); ++j)
+    log_jacobian += std::log(L(j,j));
+}
 
 namespace detail {
-// Row vectors transform as u = mu + x C with upper triangular C.
-template<bool Save = false>
-inline void adaptive_batch(integrand const &problem, arma::vec const &mu,
-                           arma::mat const &C, double log_jacobian,
-                           double const *points, size_t n, double * __restrict__ out,
-                           simple_mem_stack<double> &mem,
-                           double *saved = nullptr, size_t stride = 0) {
-  simple_mem_stack<double>::scope scratch(mem);
-  size_t const d = problem.n_vars(), width = problem.n_out();
-  double * const __restrict__ u = mem.get(n*d);
-  std::copy_n(points, n*d, u);
-  int const rows = n, cols = d;
-  constexpr double one = 1.;
-  constexpr char right = 'R', upper = 'U', normal = 'N';
-  quadLik::detail::triangular_multiply(
-    &right, &upper, &normal, &normal, &rows, &cols, &one, C.memptr(), &cols, u, &rows);
-  for(size_t j = 0; j < d; ++j)
-    for(size_t i = 0; i < n; ++i)
-      u[i+j*n] += mu[j];
-
-  bool const log = problem.log_layout().has_value();
-  {
-    simple_mem_stack<double>::scope callback(mem);
-    if constexpr(Save)
-      problem.eval_with_points(u, n, out, mem, saved, stride);
-    else
-      problem.eval_batch(u, n, out, mem);
-  }
-  for(size_t i = 0; i < n; ++i) {
-    double delta = log_jacobian;
-    for(size_t k = i; k < d*n; k += n)
-      delta += .5*(points[k]*points[k] - u[k]*u[k]);
-    if(log) out[i] += delta;
-    else {
-      double const factor = std::exp(delta);
-      for(size_t j = 0; j < width; ++j) out[i+j*n] *= factor;
+inline bool factor_adaptive_covariance(arma::mat &L, arma::mat const &cov) {
+  // Unroll the two Cholesky steps when at least half the second variance
+  // remains after subtraction. Leave stronger correlations to LAPACK.
+  if(cov.n_rows == 2 && cov(0,0) > 0. && cov(1,1) > 0.) {
+    double const x = std::sqrt(cov(0,0)), y = cov(1,0) / x;
+    if(y*y <= .5 * cov(1,1)) {
+      L.set_size(2, 2);
+      L(0,0) = x;
+      L(1,0) = y;
+      L(0,1) = 0.;
+      L(1,1) = std::sqrt(cov(1,1) - y*y);
+      return true;
     }
   }
+  return arma::chol(L, cov, "lower");
 }
 } // namespace detail
 
-template<class Model>
-template<bool Save>
-inline void adaptive_model<Model>::eval_impl
-  (double const *x, size_t n, double * __restrict__ out,
-   simple_mem_stack<double> &mem, double *saved, size_t stride) const {
-  detail::adaptive_batch<Save>(problem(), mu, C, log_jacobian, x, n, out, mem, saved, stride);
+inline adaptive_transform::adaptive_transform(
+    integrand const &problem, simple_mem_stack<double> &mem,
+    adaptive_options const &options) {
+  size_t const d = problem.n_vars();
+  if(!d || d > std::numeric_limits<int>::max() ||
+     d > std::vector<double>().max_size() / (2*d))
+    throw std::invalid_argument("Invalid dimension for Gaussian adaptation");
+
+  simple_mem_stack<double>::scope scratch(mem);
+  mode_problem objective(problem, mem);
+  mu.zeros(d);
+  auto const fit = PSQN::bfgs(objective, mu.memptr(), mem.get(PSQN::bfgs_n_wmem(d)),
+                              options.rel_eps, options.max_it, options.c1, options.c2, 0L,
+                              options.gr_tol);
+  if(fit.info != PSQN::info_code::converged || !std::isfinite(fit.value) || !mu.is_finite())
+    state = adaptation_status::optimizer_failure;
+  else if(d == 1) {
+    double precision;
+    objective.hess(mu.memptr(), &precision);
+    if(precision > 0. && std::isfinite(precision)) {
+      L.set_size(1, 1);
+      L[0] = std::sqrt(1. / precision);
+      log_jacobian = std::log(L[0]);
+      return;
+    }
+    state = adaptation_status::invalid_curvature;
+  } else {
+    arma::mat H(mem.get(2*d*d), d, d, false), inverse(H.end(), d, d, false);
+    objective.hess(mu.memptr(), H.memptr());
+    if(H.is_finite() && (H.is_symmetric() || H.is_symmetric(1e-12)) &&
+       arma::inv_sympd(inverse, H) && inverse.is_finite() &&
+       detail::factor_adaptive_covariance(L, inverse) && L.is_finite()) {
+      for(size_t j = 0; j < d; ++j)
+        log_jacobian += std::log(L(j,j));
+      return;
+    }
+    state = adaptation_status::invalid_curvature;
+  }
+  mu.zeros();
+  L.eye(d, d);
 }
 
-template<class Model>
-inline void adaptive_model<Model>::post_process
+inline void adaptive_transform::apply(double const *x, size_t n, double *u,
+                                      double *log_weights) const {
+  if(!n) return;
+  if(!x || !u || !log_weights || !n_vars() || n > std::numeric_limits<int>::max() ||
+     n > std::vector<double>().max_size() / n_vars())
+    throw std::invalid_argument("Invalid Gaussian transform batch");
+
+  if(n_vars() == 1) {
+    for(size_t i = 0; i < n; ++i) {
+      u[i] = mu[0] + L[0]*x[i];
+      log_weights[i] = log_jacobian + .5*(x[i]*x[i] - u[i]*u[i]);
+    }
+    return;
+  }
+
+  // With one node per row, multiply X on the right by L'.
+  std::copy_n(x, n*n_vars(), u);
+  int const rows = n, cols = n_vars();
+  constexpr double one = 1.;
+  constexpr char right = 'R', lower = 'L', transpose = 'T', nonunit = 'N';
+  quadLik::detail::triangular_multiply(
+    &right, &lower, &transpose, &nonunit, &rows, &cols, &one, L.memptr(), &cols, u, &rows);
+
+  std::fill_n(log_weights, n, log_jacobian);
+  for(size_t j = 0; j < n_vars(); ++j)
+    for(size_t i = 0; i < n; ++i) {
+      size_t const k = i + n*j;
+      u[k] += mu[j];
+      log_weights[i] += .5*(x[k]*x[k] - u[k]*u[k]);
+    }
+}
+
+template<class Model, class Transform>
+template<class T>
+inline adaptive_model<Model, Transform>::adaptive_model(
+    T &&inner, simple_mem_stack<double> &mem, adaptive_options const &options):
+  model(std::forward<T>(inner)), mapping(problem(), mem, options) {
+  log_outputs = problem().log_layout();
+}
+
+template<class Model, class Transform>
+template<class T>
+inline adaptive_model<Model, Transform>::adaptive_model(T &&inner, Transform map):
+  model(std::forward<T>(inner)), mapping(std::move(map)) {
+  if(problem().n_vars() != transform().n_vars())
+    throw std::invalid_argument("Gaussian transform dimension differs from the problem");
+  log_outputs = problem().log_layout();
+}
+
+template<class Model, class Transform>
+template<bool Save>
+inline void adaptive_model<Model, Transform>::eval_impl(
+    double const *points, size_t n, double * __restrict__ outs,
+    simple_mem_stack<double> &mem, double *saved, size_t stride) const {
+  simple_mem_stack<double>::scope scratch(mem);
+  double * const __restrict__ u = mem.get(n*(n_vars()+1));
+  double * const __restrict__ weights = u + n*n_vars();
+  transform().apply(points, n, u, weights);
+  {
+    simple_mem_stack<double>::scope callback_memory(mem);
+    if constexpr(Save)
+      problem().eval_with_points(u, n, outs, mem, saved, stride);
+    else
+      problem().eval_batch(u, n, outs, mem);
+  }
+  if(log_layout()) {
+    // At fixed transformed nodes the correction has no parameter derivatives.
+    for(size_t i = 0; i < n; ++i)
+      outs[i] += weights[i];
+    return;
+  }
+  for(size_t i = 0; i < n; ++i)
+    weights[i] = std::exp(weights[i]);
+  for(size_t j = 0; j < n_out(); ++j)
+    for(size_t i = 0; i < n; ++i)
+      outs[i+j*n] *= weights[i];
+}
+
+template<class Model, class Transform>
+inline void adaptive_model<Model, Transform>::post_process
   (double *res, simple_mem_stack<double> &mem) const {
   simple_mem_stack<double>::scope callback_memory(mem);
   problem().post_process(res, mem);

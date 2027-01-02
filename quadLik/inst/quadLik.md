@@ -877,7 +877,72 @@ over the centered variable $v$. For example, a predictor $\eta + Zu$
 becomes $(\eta + Zm) + Zv$.
 
 For `quadLik::gaussian::adaptive_model`, supply the log integrand and
-its gradient and Hessian with respect to the integration point.
+its gradient and Hessian with respect to the integration point to fit
+the mode.
+
+## Reuse a Gaussian transform
+
+An optimizer may request the likelihood and then the score at the same
+parameters. Fit the mode once for each cluster and reuse the transform
+for the second call. Fit again when the parameters change. If a cluster
+has a separate contribution for delayed entry, give it its own
+transform.
+
+Here `value` supplies the conditional log likelihood. The `score` model
+also supplies its gradient with respect to the `p` parameters. Both
+models use the same random effects in the same coordinates.
+
+``` cpp
+using namespace quadLik::gaussian;
+adaptive_model objective(std::cref(value), workspace);
+auto log_value = quadLik::log_likelihood(rule, objective, workspace, p);
+
+adaptive_model derivatives(std::cref(score), std::cref(objective.transform()));
+auto with_score = quadLik::log_likelihood(rule, derivatives, workspace, p);
+```
+
+In `eval_log()`, return the conditional log likelihood and any requested
+parameter derivatives. quadLik transforms the nodes, adjusts the weights
+and scales the outputs together. The second model needs no point
+derivatives.
+
+The example borrows both models and the fitted transform. Keep the
+models and `objective` alive at stable addresses until both calls
+finish. Pass `objective.transform()` without `std::cref` to give the
+second wrapper its own copy. To store a fit separately, use
+`adaptive_transform fitted(value, workspace)`. Both fitting constructors
+accept `adaptive_options` as a third argument for the BFGS settings.
+
+### When adaptation fails
+
+If the optimizer fails or the curvature at the mode is invalid, quadLik
+uses the original fixed nodes. You can accept this fallback without
+checking the status. Fixed nodes may need a higher order for the same
+accuracy. If that matters for your model, inspect
+`objective.transform().status()` and repeat the calculation at a higher
+order when the status differs from `adaptation_status::success`. The
+other two values, `optimizer_failure` and `invalid_curvature`, tell you
+which step failed.
+
+### Supply a mode and factor
+
+If you use your own optimizer, `mode_problem` gives the negative log
+posterior and its derivatives, including the standard normal prior.
+Given a mode $\mu$ and the negative Hessian $H$ of the log posterior at
+the mode, supply the lower triangular factor $L$ such that
+$LL^\mathsf{T} = H^{-1}$. quadLik uses $u = \mu + Lx$ for a standard
+normal node $x$ and skips the mode search.
+
+``` cpp
+adaptive_transform supplied(mu, L);
+adaptive_model adapted(std::cref(score), std::cref(supplied));
+auto result = quadLik::log_likelihood(rule, adapted, workspace, p);
+```
+
+The transform copies a nonempty `arma::vec` and a matching square
+`arma::mat`. Both must be finite. The diagonal must be positive and the
+entries above it must be zero. Invalid inputs throw
+`std::invalid_argument`.
 
 ## Use the C++ headers in an R package
 
